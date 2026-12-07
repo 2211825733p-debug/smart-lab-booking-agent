@@ -1,0 +1,90 @@
+"""
+文件上传 API 路由模块（第 10 章）
+接口路径：POST /api/files/upload
+4 层安全防护：
+1. 必须登录（Depends(get_current_user)），防止陌生人恶意刷爆硬盘
+2. 后缀白名单校验（只允许图片与常见办公文档）
+3. 边流式分块写入、边累计字节数校验大小上限（防止超大文件一次性读入内存导致 OOM 崩溃）
+4. 时间戳 + UUID 重命名，同时用 os.path.basename 剥离路径前缀，彻底杜绝 ../../ 路径穿越攻击
+"""
+
+import os
+from pathlib import Path
+import time
+import uuid
+
+from fastapi import APIRouter, Depends, File, UploadFile
+
+from app.common.exceptions import BusinessException
+from app.common.response import Response
+from app.config import ALLOWED_EXTENSIONS, MAX_FILE_SIZE, UPLOAD_DIR
+from app.dependencies.auth import get_current_user
+from app.models.user import User
+from app.schemas.files import FileUploadResponse
+
+router = APIRouter(prefix="/files", tags=["文件管理"])
+
+# 每次从上传流读取 64KB 写入磁盘，既省内存又高效
+CHUNK_SIZE = 64 * 1024
+
+
+@router.post("/upload", summary="上传文件（需登录）")
+async def upload_file(
+    # UploadFile = File(...) 是 FastAPI 接收 multipart/form-data 文件表单的标准写法（需安装 python-multipart）
+    file: UploadFile = File(...),
+    # 必须登录才能上传，防匿名滥用
+    current_user: User = Depends(get_current_user),
+):
+    """
+    接收前端上传的文件并保存到 backend/uploads/ 目录，返回可直接访问的 /uploads/xxx 路径。
+    """
+    if not file.filename:
+        raise BusinessException(message="上传文件名不能为空", code=400)
+
+    # 1. 只取纯文件名（剥掉可能夹带的目录路径如 ../../evil.jpg），再提取小写后缀
+    original_name = os.path.basename(file.filename)
+    ext = Path(original_name).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise BusinessException(message=f"不支持的文件类型：{ext or '无后缀'}", code=400)
+
+    # 2. 生成全站唯一磁盘文件名（毫秒时间戳 + 8 位随机十六进制 UUID + 原后缀），防同名覆盖
+    disk_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}{ext}"
+    save_path = UPLOAD_DIR / disk_name
+
+    # 3. 流式分块写入磁盘并实时统计真实字节数（不依赖可能为空的 file.size）
+    total_size = 0
+    try:
+        with open(save_path, "wb") as f:
+            while True:
+                chunk = await file.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > MAX_FILE_SIZE:
+                    raise BusinessException(
+                        message=f"文件过大，不能超过 {MAX_FILE_SIZE // 1024 // 1024}MB",
+                        code=400,
+                    )
+                f.write(chunk)
+    except Exception:
+        # 无论超限还是写入中途异常，都立刻删掉残留的半截文件，保持磁盘干净
+        if save_path.exists():
+            save_path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    if total_size == 0:
+        save_path.unlink(missing_ok=True)
+        raise BusinessException(message="不能上传空文件", code=400)
+
+    # 4. 返回统一响应格式，url 会与 main.py 挂载的 /uploads 静态路由及前端 Vite 代理完美配合
+    return Response.success(
+        data=FileUploadResponse(
+            original_name=original_name,
+            disk_name=disk_name,
+            size=total_size,
+            url=f"/uploads/{disk_name}",
+        ),
+        message="上传成功",
+    )

@@ -1,0 +1,57 @@
+/**
+ * 全局基础样式文件
+ * 作用：统一不同浏览器的默认样式，设置全局盒模型、字体、字号和页面浅灰底色
+ */
+
+/* 所有元素采用 border-box 盒模型：padding 和 border 不会把元素宽度撑爆 */
+* {
+  box-sizing: border-box;
+}
+
+/* 让页面根节点至少占满整个浏览器可视高度，去掉默认外边距与内边距 */
+html,
+body,
+#app {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* 设置全局默认字体、字号、正文主色与后台浅灰背景 */
+body {
+  font-family: 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  color: #303133;
+  background-color: #f5f7fa;
+}
+
+/* 清除标题与段落的浏览器默认边距，方便按页面需求精确控制间距 */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+p {
+  margin: 0;
+}
+
+/* 清除无序/有序列表默认的小圆点和缩进 */
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 链接默认继承父级文字颜色，去掉下划线 */
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 防止图片超出父容器宽度导致页面出现横向滚动条 */
+img {
+  max-width: 100%;
+}

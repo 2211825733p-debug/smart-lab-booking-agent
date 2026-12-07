@@ -1,0 +1,43 @@
+/**
+ * Vite 构建与开发服务器配置文件
+ * 作用：
+ * 1. 配置 Vue 编译插件与 Vue DevTools 可视化调试工具
+ * 2. 配置路径别名（@ -> src）
+ * 3. 配置开发环境代理（server.proxy）：把前端发出的 /api 和 /uploads 请求自动转发给 8000 端口的 FastAPI 后端
+ */
+import { fileURLToPath, URL } from 'node:url'
+
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import vueDevTools from 'vite-plugin-vue-devtools'
+
+// https://vite.dev/config/
+export default defineConfig({
+  plugins: [
+    // 让 Vite 能识别并编译 .vue 单文件组件
+    vue(),
+    // 开启页面底部的 Vue DevTools 可视化调试面板（Alt+Shift+D 呼出）
+    vueDevTools()
+  ],
+  resolve: {
+    alias: {
+      // 配置路径别名：代码里写 '@/xxx' 等价于从 src/ 目录开始查找
+      '@': fileURLToPath(new URL('./src', import.meta.url))
+    }
+  },
+  server: {
+    proxy: {
+      // 只要前端请求路径以 /api 开头（例如 /api/auth/login），Vite 就会自动代为转发到后端 FastAPI
+      // 好处：浏览器看起来一直是同源访问 localhost:5173，开发期天然避开跨域麻烦
+      '/api': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true
+      },
+      // 静态资源代理：后续第 10 章上传的头像、实验室封面图（/uploads/xxx.png）也自动转发给后端读取
+      '/uploads': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true
+      }
+    }
+  }
+})

@@ -1,0 +1,11 @@
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+
+# 敏感环境变量配置（切勿提交真实密码与 API Key）
+.env
+
+# 运行时上传文件与本地向量库
+uploads/
+data/chroma/
