@@ -1,11 +1,23 @@
 """
-用户模块的 Pydantic 数据结构（Schema）
-第 11–12 章升级：
-- 新增 UserProfileUpdateRequest（修改当前登录用户个人资料：严格白名单仅放行 name/email/phone/avatar）
-- 新增 PasswordUpdateRequest（修改当前登录用户密码：含 UTF-8 72 字节 bcrypt 上限校验）
+用户模块的 Pydantic 数据结构（Schema · 第 13–14 章升级）
+包含：
+- UserResponse               对外返回的脱敏用户信息（不含 password）
+- UserProfileUpdateRequest   用户自己改个人资料（白名单：name/email/phone/avatar）
+- PasswordUpdateRequest      用户自己改密码（含 UTF-8 72 字节校验）
+- UserCreateRequest          管理员新增用户（可指定角色与初始状态）
+- UserAdminUpdateRequest     管理员编辑指定用户（可改姓名/角色/邮箱/手机/状态）
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _check_bcrypt_bytes(value: str) -> str:
+    """公共校验：bcrypt 算法底层限制密码 UTF-8 编码不超过 72 字节。"""
+    if len(value.encode("utf-8")) > 72:
+        raise ValueError("密码过长，UTF-8 编码不能超过 72 字节（纯中文最多约 24 字）")
+    return value
 
 
 class UserResponse(BaseModel):
@@ -20,18 +32,12 @@ class UserResponse(BaseModel):
     avatar: str | None = None
     status: int
 
-    # 允许直接从 SQLAlchemy ORM 对象（点号属性）转换生成 Pydantic 模型
     model_config = ConfigDict(from_attributes=True)
 
 
 class UserProfileUpdateRequest(BaseModel):
-    """
-    用户自己修改个人资料的请求体（PUT /api/user/me）。
-    安全设计：只声明允许用户自己修改的 4 个字段（name/email/phone/avatar），
-    刻意不声明 username、role、status——即使抓包多传 {"role": "admin"} 也会被 Pydantic 自动忽略！
-    """
+    """用户自己修改个人资料的请求体（PUT /api/user/me），绝不接收 role / status 防越权。"""
 
-    # 所有字段均设为可选（默认 None），配合 exclude_unset=True 实现“只更新前端提交了的字段（部分更新）”
     name: str | None = Field(default=None, min_length=1, max_length=50, description="用户姓名")
     email: str | None = Field(default=None, max_length=100, description="邮箱")
     phone: str | None = Field(default=None, max_length=50, description="手机号")
@@ -58,8 +64,59 @@ class PasswordUpdateRequest(BaseModel):
 
     @field_validator("old_password", "new_password")
     @classmethod
-    def check_bcrypt_bytes(cls, value: str) -> str:
-        """与登录/注册保持同一安全标准：按 UTF-8 字节长度限制 <= 72 字节。"""
-        if len(value.encode("utf-8")) > 72:
-            raise ValueError("密码过长，UTF-8 编码不能超过 72 字节（纯中文最多约 24 字）")
+    def validate_password_bytes(cls, value: str) -> str:
+        return _check_bcrypt_bytes(value)
+
+
+class UserCreateRequest(BaseModel):
+    """
+    管理员新增用户的请求体（POST /api/user · 第 14 章）。
+    Literal["student", "admin"] 是 Python 的字面量类型约束：只允许传这两个固定值，乱传会直接报 422。
+    """
+
+    username: str = Field(..., min_length=2, max_length=50, description="登录账号")
+    # 管理员新增时如果不填密码，默认给初始密码 "123456"
+    password: str = Field(default="123456", min_length=6, description="初始密码（默认 123456）")
+    name: str | None = Field(default=None, max_length=50, description="用户姓名（不填则同账号）")
+    role: Literal["student", "admin"] = Field(default="student", description="角色：student / admin")
+    email: str | None = Field(default=None, max_length=100, description="邮箱")
+    phone: str | None = Field(default=None, max_length=50, description="手机号")
+    avatar: str | None = Field(default=None, max_length=255, description="头像 URL")
+    status: Literal[0, 1] = Field(default=1, description="状态：1-正常，0-禁用")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("账号去掉空格后至少需要 2 个字符")
+        return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return _check_bcrypt_bytes(value)
+
+
+class UserAdminUpdateRequest(BaseModel):
+    """
+    管理员编辑指定用户的请求体（PUT /api/user/{user_id} · 第 14 章）。
+    不在这里修改账号和密码（重置密码走独立接口 PUT /api/user/{user_id}/reset-password，职责更清晰）。
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=50, description="用户姓名")
+    role: Literal["student", "admin"] | None = Field(default=None, description="角色")
+    email: str | None = Field(default=None, max_length=100, description="邮箱")
+    phone: str | None = Field(default=None, max_length=50, description="手机号")
+    avatar: str | None = Field(default=None, max_length=255, description="头像 URL")
+    status: Literal[0, 1] | None = Field(default=None, description="状态：1-正常，0-禁用")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is not None:
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("姓名不能为空格")
+            return cleaned
         return value

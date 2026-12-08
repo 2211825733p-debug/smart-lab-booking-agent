@@ -2,7 +2,7 @@
 
 > **视频来源**：[B 站 · 【AI项目实战】FastAPI + LangGraph 从零开发智能实验室预约系统（BV13hbP6zEUd）](https://www.bilibili.com/video/BV13hbP6zEUd)  
 > **UP 主**：程序员青戈（发布时间：2026-09-07，共 27 集，总时长约 26 小时）  
-> **官方免费文档**：`https://ai.codenice.cn/free/ai-smart-lab-booking`（注：UP 主说明视频与文档免费，官方成品代码闭源）  
+> **官方免费文档**：[ai.codenice.cn/free/ai-smart-lab-booking](https://ai.codenice.cn/free/ai-smart-lab-booking)（注：UP 主说明视频与文档免费，官方成品代码闭源）  
 > **社区开源参考源码**：[`glfs11/lab-agent`](https://github.com/glfs11/lab-agent)（1:1 完整复现 27 集课程代码，本笔记核心代码解析基于该仓库）
 
 ---

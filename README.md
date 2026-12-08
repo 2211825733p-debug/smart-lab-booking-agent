@@ -1,8 +1,11 @@
 # 智能实验室预约系统（FastAPI + LangGraph + Vue 3）· 项目总说明书
 
 > **项目路径**：`D:\projects\my-lab-agent`  
-> **当前开发进度**：✅ 第 01 章 ～ 第 12 章（全栈登录/注册闭环、文件上传与静态访问 `/uploads`、个人资料修改与头像上传、修改密码全部打通）  
-> **后续规划**：第 13–14 章管理员用户管理 → 第 15–17 章实验室与设备管理 → 第 18–19 章预约冲突算法与审核 → 第 20–26 章 RAG 知识库 + Tool Calling + LangGraph 智能预约 Agent + SSE 流式输出
+> **原版课程视频**：[B 站 · 【AI项目实战】FastAPI + LangGraph 从零开发智能实验室预约系统（UP 主：程序员青戈 · 共 27 集）](https://www.bilibili.com/video/BV13hbP6zEUd)  
+> **官方免费文档**：[ai.codenice.cn/free/ai-smart-lab-booking](https://ai.codenice.cn/free/ai-smart-lab-booking)  
+> **社区参考源码**：[GitHub · glfs11/lab-agent](https://github.com/glfs11/lab-agent)  
+> **相对原版升级日志**：见 [逐章优化与原版课程差异对照表.md](notes/逐章优化与原版课程差异对照表.md)（含全部 Bug 修复、并发锁、N+1 优化与安全加固记录）  
+> **当前开发进度**：🏆 第 01 章 ～ 第 26 章（**全课程 27 集 100% 圆满完结！** 全栈业务闭环 + RAG 本地中文知识库 + LangGraph 7 工具 Agent + SSE 实时流式过程可见 + 首页聚合看板全部落地并验证通过）
 
 ---
 
@@ -84,28 +87,51 @@ D:\projects\my-lab-agent\
 | `backend/.gitignore` | 告诉 Git 哪些文件不要提交（如 `.venv/`、`.env`、`__pycache__/`、`uploads/`） |
 | `backend/requirements.txt` | 后端 Python 依赖清单（记录了 FastAPI、Uvicorn、SQLAlchemy、PyMySQL、bcrypt、PyJWT 等精确版本号） |
 | `backend/init_admin.py` | 一键初始化辅助脚本：运行后自动建 `users` 表并写入 `admin / admin123` 与 `student / 123456` 两个 bcrypt 加密测试账号 |
+| `backend/init_demo_data.py` | 一键初始化示例数据脚本：幂等写入 3 间默认实验室（计算机/化学/物理）与 6 台实验设备 |
 | `backend/.vscode/settings.json` | 单独打开 `backend` 文件夹时的 VS Code Python 解释器与 Ruff 格式化配置 |
 
 #### 核心源码目录（`backend/app/`）
 | 文件夹 / 文件 | 角色定位 | 详细作用 |
 |---|---|---|
-| **`app/main.py`** | **后端总大门** | 创建 FastAPI 应用、配置 `lifespan` 启动自动建表、注册 CORS 跨域、注册 4 层全局异常处理器、挂载 `/api` 总路由 |
+| **`app/main.py`** | **后端总大门** | 创建 FastAPI 应用、`lifespan` 自动建表 + 线程池预热 RAG 向量库 + 拉起/优雅停止过期预约后台定时扫描、CORS 跨域、4 层全局异常处理、挂载 `/api` 与 `/uploads` |
 | **`app/config.py`** | **配置读取器** | 用 `pydantic-settings` 自动把 `.env` 里的配置读成强类型的 `settings` 对象供全项目使用 |
 | **`app/database.py`** | **数据库连接中心** | 创建 MySQL 引擎 `engine`、会话工厂 `SessionLocal`、依赖函数 `get_db()`（自动借还连接），以及所有表的公共基类 `Base`（自带 `id`、`create_time`、`update_time`） |
 | **`app/api/`** | **路由层（前台接待）** | 只负责声明对外 URL、接收参数、注入依赖、调用 Service 并用 `Response.success` 返回 |
 | └ `api/__init__.py` | 路由总汇总 | 统一给所有业务路由拼上 `/api` 前缀，并提供 `/api/health` 健康检查接口 |
 | └ `api/auth.py` | 权限验证接口 | 提供 `POST /api/auth/login` 登录接口与 `POST /api/auth/register` 用户注册接口 |
-| └ `api/user.py` | 用户信息接口 | 提供 `GET/PUT /api/user/me`（查/改个人资料）、`PUT /api/user/password`（改密码）与 `/admin-check` |
+| └ `api/user.py` | 用户信息与管理接口 | 个人中心（`GET/PUT /me`、`PUT /password`）+ 管理员用户管理（`/list`、增删改、`/{id}/reset-password`） |
 | └ `api/files.py` | 文件管理接口 | 提供带登录保护的 `POST /api/files/upload`（白名单/流式控大小/UUID 重命名），配合 `/uploads` 静态访问 |
+| └ `api/lab.py` | 实验室接口 | 查列表/详情（登录可用）+ 管理员增删改实验室 |
+| └ `api/equipment.py` | 设备接口 | 查设备列表（登录可用，`joinedload` 预加载 `lab_name`）+ 管理员增删改设备 |
+| └ `api/reservation.py` | 预约接口（第 18–19 章） | 提交预约（`POST`）、角色隔离分页查询（`GET /list`）、本人取消（`PUT /{id}/cancel`）与管理员审核（`PUT /{id}/audit`） |
+| └ `api/ai.py` | AI 智能体接口（第 20–25 章） | 提供同步 `POST /api/ai/chat` 与 SSE 流式 `POST /api/ai/chat/stream`（生成器内独立 `SessionLocal` 防 FastAPI 0.115 提前断连） |
+| └ `api/dashboard.py` | 首页统计接口（第 26 章） | 提供 `GET /api/dashboard/stats` 一次性聚合实验室/设备/预约统计与近期动态 |
 | **`app/schemas/`** | **数据契约层（安检+滤网）** | 基于 Pydantic 定义请求入参校验规则和响应脱敏结构，同时自动生成 Swagger `/docs` 文档 |
 | └ `schemas/auth.py` | 认证数据结构 | `LoginRequest`（含 UTF-8 72 字节密码自定义校验器）与 `LoginResponse(token, user)` |
 | └ `schemas/user.py` | 用户数据结构 | `UserResponse`（脱敏去密码）、`UserProfileUpdateRequest`（资料白名单）、`PasswordUpdateRequest`（72 字节校验） |
 | └ `schemas/files.py` | 文件上传结构 | `FileUploadResponse`（原名、磁盘唯一名、字节大小、可访问 URL） |
+| └ `schemas/lab.py` & `equipment.py` | 实验室与设备结构 | 实验室/设备增删改查请求与带 `lab_name` 响应体 |
+| └ `schemas/reservation.py` | 预约数据结构（第 18–19 章） | `ReservationCreateRequest`（真实日历与 `HH:MM` 校验）、`ReservationAuditRequest`（`Literal[1, 2]`）与 `ReservationResponse` |
+| └ `schemas/ai.py` | AI 对话数据结构（第 20 & 23 章） | `ChatMessage`（`Literal["user", "assistant"]` 防 `system` 角色注入）、`ChatRequest` 与含 `used_tools` 的 `ChatResponse` |
+| └ `schemas/dashboard.py` | 首页看板数据结构（第 26 章） | `DashboardStatsResponse`（含实验室/设备/预约聚合指标、AI 状态与最近 5 条预约动态） |
 | **`app/services/`** | **业务逻辑层（后厨主厨）** | 沉淀所有核心业务规则；后续 HTTP 接口和 AI Agent 工具共用这一层（单一业务真源） |
 | └ `services/auth_service.py` | 认证业务 | 执行登录校验、注册查重、bcrypt 加密与签发 JWT Token |
-| └ `services/user_service.py` | 用户业务 | 执行当前用户资料部分更新（`exclude_unset`）与校验原密码改密 |
+| └ `services/user_service.py` | 用户业务 | 个人资料更新、改密，以及管理员分页搜索、用户增删改、防自锁校验与一键重置密码 |
+| └ `services/lab_service.py` | 实验室业务 | 实验室分页搜索、状态筛选、名称查重（更新排除自身）与外键删除保护 |
+| └ `services/equipment_service.py` | 设备业务 | 设备分页筛选、`joinedload(Equipment.lab)` 消灭 N+1 查询与同实验室重名校验 |
+| └ `services/reservation_service.py` | 预约核心业务（第 18–19 章🔥） | 7 重校验 + `labs` 父行悲观锁 + 半开区间交叉冲突 + 三表 `joinedload` 查询 + IDOR 防越权取消 + 审核状态机 + `asyncio.to_thread` 过期定时扫描 |
+| └ `services/ai_service.py` | AI 对话 + Tool Calling（第 20/22/23 章🔧） | OpenAI 兼容客户端、20 条滑动窗口、RAG 自动检索注入、以及 `list_open_labs` / `list_lab_equipments` 多轮查库循环（含防死循环与脏参数容错） |
+| └ `services/kb_service.py` | RAG 向量知识库（第 22 章📚） | 基于 `ChromaDB`（cosine 空间）+ 本地 `BAAI/bge-small-zh-v1.5`（D 盘 `D:\cache\hf` 离线优先），支持 MD5 增量同步、阈值防噪声与 `lifespan` 预热 |
+| └ `services/agent_tools.py` | Agent 闭包工具工厂（第 24 章🛡️） | 闭包绑定 `db` 与 JWT `current_user`（零暴露 `user_id` 防注入），提供查日期/RAG/查实验室/查设备/查我的预约/提交预约/取消预约共 7 个工具 |
+| └ `services/agent_service.py` | LangGraph 状态图与 SSE 流（第 24–25 章⚡） | `StateGraph(MessagesState)` + `ToolNode` + `tools_condition` + `astream_events(v2)` 实时事件流 + `recursion_limit` 防死循环 |
+| └ `services/dashboard_service.py` | 首页聚合统计业务（第 26 章🏁） | SQL `GROUP BY` 聚合预约各状态数 + 三表 `joinedload` 近期动态 + 管理员/学生双口径隔离 |
 | **`app/models/`** | **ORM 模型层（建表图纸）** | 用 Python 类映射 MySQL 表结构，启动时自动建表，查库不用手拼 SQL |
 | └ `models/user.py` | 用户表模型 | 映射 MySQL `users` 表（账号唯一约束、bcrypt 密码哈希、角色、状态等） |
+| └ `models/lab.py` | 实验室表模型 | 映射 MySQL `labs` 表（名称唯一、位置、容量、开放起止时间、状态） |
+| └ `models/equipment.py` | 设备表模型 | 映射 MySQL `equipments` 表（外键关联 `labs.id` + `relationship` 关联） |
+| └ `models/reservation.py` | 预约表模型（第 18 章） | 映射 MySQL `reservations` 表（`user_id`/`lab_id`/可空 `equipment_id`/时段/状态 0-3） |
+| **`backend/data/kb/`** | **RAG 原始知识库（第 22 章）** | 存放 4 份规章制度 Markdown（`预约规则.md`、`安全规范.md`、`开放时间.md`、`设备使用.md`），改动后重启自动增量向量化 |
+| **`backend/data/chroma/`** | **ChromaDB 向量持久化目录** | 本地自动生成的向量索引库（不提交 Git，位于 D 盘项目内） |
 | **`app/dependencies/`** | **依赖注入层（安检门）** | 放在接口参数 `Depends(...)` 里，进入接口前自动拦截未登录或无权限请求 |
 | └ `dependencies/auth.py` | JWT 与角色门禁 | `get_current_user`（验 Token + 查库防删号/禁用，拦 401）与 `get_current_admin`（依赖前者再验管理员，拦 403） |
 | **`app/common/`** | **公共基础设施层** | 全站通用的响应包装与异常兜底机制 |
@@ -147,25 +173,33 @@ D:\projects\my-lab-agent\
 | **`src/layouts/Layout.vue`** | **后台公共壳子** | 顶部导航栏（Logo、系统名、当前登录人姓名/角色标签、下拉菜单）+ 左侧按角色显隐的侧边栏 + 右侧 `<router-view />` |
 | **`src/api/`** | **后端接口清单目录** | 按业务模块集中封装所有对后端的 HTTP 调用 |
 | └ `api/auth.js` | 认证与当前用户接口 | 封装 `loginApi`、`registerApi`、`getMeApi`、`adminCheckApi` |
-| └ `api/user.js` | 个人中心接口 | 封装 `getUserProfileApi`、`updateUserProfileApi`、`updatePasswordApi` |
+| └ `api/user.js` | 用户中心与管理接口 | 封装个人资料/改密以及管理员分页、增删改、重置密码全部接口 |
 | └ `api/file.js` | 文件上传接口 | 封装 `uploadFileApi(file)`（`FormData` 上传） |
+| └ `api/lab.js` & `equipment.js` | 实验室与设备接口 | 封装实验室/设备分页查询、详情查询及管理员增删改接口 |
+| └ `api/reservation.js` | 预约接口（第 18–19 章） | 封装提交预约、分页查询、取消预约、管理员审核 4 个完整接口 |
+| └ `api/ai.js` | AI 对话与 SSE 流接口（第 21 & 25 章） | 封装同步 `aiChatApi` 与基于 `fetch + ReadableStream + AbortController` 的 SSE 流式解析器 `aiChatStreamApi` |
+| └ `api/dashboard.js` | 首页统计接口（第 26 章） | 封装 `getDashboardStatsApi()` 一次拉取首页统计卡片与近期动态 |
 | **`src/utils/`** | **前端通用工具目录** | 封装网络请求、本地缓存与响应式状态 |
 | └ `utils/request.js` | **Axios 贴身秘书** | 请求拦截器自动加 `Authorization: Bearer <token>`；响应拦截器统一拆包、业务错自动弹窗、401 防抖踢回登录页、403 只提示不退登 |
 | └ `utils/auth.js` | `localStorage` 工具 | 读写/清理本地 Token 与用户信息（带 `JSON.parse` 异常兜底） |
 | └ `utils/user.js` | 全局响应式用户状态 | 导出 `useUser()`，让顶部栏、首页等所有页面共享同一份响应式 `userInfo` |
+| └ `utils/markdown.js` | Markdown 安全渲染器（第 21 章） | 串联 `marked` 与 `DOMPurify.sanitize()`，支持 GFM 表格/代码块并彻底防御 XSS |
 | **`src/assets/`** | **静态样式与图片素材** | 会被 Vite 打包处理的 CSS 与图片 |
 | └ `assets/css/global.css` | 全局样式重置 | 统一 `border-box`、清默认边距、设微软雅黑与浅灰后台底色 |
 | └ `assets/imgs/logo.png` | 系统 Logo | 顶部导航栏左上角图标 |
-| **`src/components/`** | **可复用小组件目录** | 预留目录（后续第 18 章放通用预约弹窗 `ReserveDialog.vue` 等跨页面组件） |
+| **`src/components/`** | **可复用小组件目录** | 跨页面复用的通用组件目录 |
+| └ `components/ReserveDialog.vue` | 通用预约弹窗（第 18 章） | `defineExpose({ open })` + `defineEmits(['success'])`，同时支撑整间实验室与单台设备预约 |
 | **`src/views/`** | **各独立页面视图** | 每个文件对应一个具体网页 |
 | └ `views/Login.vue` | 登录页（✅已联调） | 表单校验、回车提交、按钮加载态、「忘记密码？」提示、调用真实登录接口 |
 | └ `views/Register.vue` | 注册页（✅已联调） | 账号、密码（含 UTF-8 72 字节校验）、确认密码一致性校验、接入真实注册接口 |
-| └ `views/Home.vue` | 系统首页（✅已联调） | 展示当前登录身份 + 提供 `/api/user/me` 与 `/api/user/admin-check` 一键联调按钮 |
-| └ `views/Lab.vue` | 实验室管理（占位） | 第 15 章开发管理员实验室分页增删改查 |
-| └ `views/Equipment.vue` | 设备列表管理（占位） | 第 16 章开发设备分页查询与管理 |
-| └ `views/MyReservation.vue` | 我的预约（占位） | 第 19 章开发预约列表与取消预约 |
-| └ `views/User.vue` | 用户管理（占位） | 第 13–14 章开发管理员用户管理与重置密码 |
-| └ `views/AIChat.vue` | AI 智能助手（占位） | 第 21–25 章开发 RAG + Tool Calling + LangGraph + SSE 流式对话 |
+| └ `views/Home.vue` | 系统首页看板（✅第 26 章完全体！） | 角色欢迎横幅、4 张实时可点击统计卡片、快捷入口、系统核心架构简介与最近 5 条预约动态 |
+| └ `views/Lab.vue` | 实验室管理（✅已联调） | 管理员分页/搜索/状态筛选、封面上传、开放时段配置与增删改 |
+| └ `views/Equipment.vue` | 设备列表管理（✅已联调） | 管理员按实验室筛选、图片上传与设备增删改 |
+| └ `views/LabList.vue` & `LabEquipment.vue` | 学生端浏览与预约（✅第 18 章已联调） | 学生浏览开放中实验室/设备列表，并通过 `ReserveDialog` 一键提交整间或单台设备预约 |
+| └ `views/MyReservation.vue` | 我的预约（✅第 19 章已联调） | 展示当前用户本人的预约记录、按状态筛选、待审核预约二次确认取消 |
+| └ `views/AuditReservation.vue` | 预约审核管理（✅第 19 章已联调） | 管理员专属：查看全站预约、按实验室与状态筛选、对「待审核」记录执行通过/拒绝 |
+| └ `views/User.vue` | 用户管理（✅已联调） | 管理员分页/模糊搜索、新增/编辑复用弹窗、启禁用、删除与一键重置密码为 `123456` |
+| └ `views/AIChat.vue` | AI 智能助手（✅第 25 章完全体！） | LangGraph 智能预约 Agent + 实时过程可见折叠面板 + 打字机流式 Markdown 安全渲染 + 「停止生成」按钮 |
 | └ `views/Profile.vue` | 个人中心（✅已联调） | 头像上传预览、修改姓名/邮箱/手机号、保存后实时同步顶部栏 |
 | └ `views/Password.vue` | 修改密码（✅已联调） | 原密码/新密码/确认密码校验，修改成功后自动退登回登录页 |
 
@@ -176,6 +210,7 @@ D:\projects\my-lab-agent\
 | 文件 | 什么时候看它 |
 |---|---|
 | `notes/逐章大白话知识点精讲.md` | **日常复习首选**：每学完一章自动同步追加，用人话讲清每章核心概念与避坑点 |
+| `notes/逐章优化与原版课程差异对照表.md` | **简历亮点 & 工程升级清单**：逐章记录我们相对原版教程修复的 Bug、安全加固、并发锁与性能优化 |
 | `notes/FastAPI-LangGraph-智能实验室预约系统-面试题库与深度解析.md` | **面试冲刺宝典（V3.0）**：30 道高频真题 + 30 秒口语话术 + 排坑故事 + 白板实战 |
 | `notes/FastAPI-LangGraph-智能实验室预约系统-学习笔记.md` | **全课程总览地图**：27 集完整目录、系统架构图、数据库 ER 图与原版代码解析 |
 | `notes/01-搭建项目环境创建前端Vue工程-定制版.md` | **第 01 章操作手册**：针对本机环境与 D 盘规则定制的前端环境搭建指南 |

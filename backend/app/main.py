@@ -7,6 +7,7 @@ FastAPI 后端应用主入口
     ReDoc：http://127.0.0.1:8000/redoc
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 
@@ -28,8 +29,13 @@ from app.common.response import Response
 from app.config import UPLOAD_DIR
 from app.database import Base, engine
 
-# 必须导入所有 ORM 模型，否则 Base.metadata.create_all 无法感知这些表结构
+# 必须导入所有 ORM 模型，否则 Base.metadata.create_all 无法感知这些表结构！
+from app.models.equipment import Equipment  # noqa: F401
+from app.models.lab import Lab  # noqa: F401
+from app.models.reservation import Reservation  # noqa: F401
 from app.models.user import User  # noqa: F401
+from app.services import kb_service
+from app.services.reservation_service import run_expire_scan
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -38,8 +44,11 @@ logger = logging.getLogger("uvicorn.error")
 async def lifespan(app: FastAPI):
     """
     应用生命周期管理器：
-    - 启动阶段：自动创建尚不存在的数据库表（幂等操作，已存在的表不会重复覆盖）
-    - 关闭阶段：执行资源释放
+    - 启动阶段：
+      1. 自动创建尚不存在的数据库表（users / labs / equipments / reservations，幂等操作）
+      2. 启动过期未审核预约的后台定时扫描协程（每 60 秒扫描一次）
+    - 关闭阶段：
+      优雅取消后台定时任务，防止 uvicorn 热重载或停机时残留后台协程
     """
     try:
         Base.metadata.create_all(bind=engine)
@@ -49,10 +58,28 @@ async def lifespan(app: FastAPI):
             "数据库连接/自动建表跳过（请检查 backend/.env 中的 DATABASE_URL 并确认已创建 lab_agent 库）：%s",
             exc,
         )
-    yield
+
+    # 2. 预热 RAG 向量知识库与本地中文嵌入模型（放入线程池，避免阻塞启动事件循环）
+    try:
+        await asyncio.to_thread(kb_service.warmup)
+    except Exception as exc:
+        logger.warning("RAG 向量知识库启动预热跳过（首次提问时仍会自动尝试加载）：%s", exc)
+
+    # 3. 拉起后台定时扫描任务（第 19 章）
+    expire_task = asyncio.create_task(run_expire_scan(interval_seconds=60))
+    logger.info("过期未审核预约定时扫描任务已启动（周期 60 秒）")
+
+    try:
+        yield
+    finally:
+        # 应用关闭时先发出取消信号，再等待协程清理完毕
+        expire_task.cancel()
+        try:
+            await expire_task
+        except asyncio.CancelledError:
+            pass
 
 
-# 创建 FastAPI 应用实例，并挂载生命周期管理器
 app = FastAPI(
     title="智能实验室预约系统 API",
     description="基于 FastAPI + LangGraph 的智能实验室预约系统后端接口",
@@ -60,13 +87,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 允许跨域访问的前端地址白名单（Vue 本地开发默认运行在 5173 端口）
 origins = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
 
-# 注册 CORS 跨域中间件
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -81,12 +106,8 @@ app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(Exception, global_exception_handler)
 
-# 挂载业务 API 路由（统一带 /api 前缀）
+# 挂载业务 API 路由与静态文件目录
 app.include_router(api_router)
-
-# 挂载静态文件目录（第 10 章新增）：
-# 把磁盘上的 backend/uploads/ 文件夹映射成 http://127.0.0.1:8000/uploads/<文件名>，
-# 这样前端写 <img src="/uploads/xxx.png">（经 Vite 代理）就能直接把上传的头像显示出来！
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 

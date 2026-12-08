@@ -5,20 +5,28 @@ API 路由汇总入口
 
 from fastapi import APIRouter
 
+from app.api.ai import router as ai_router
 from app.api.auth import router as auth_router
+from app.api.dashboard import router as dashboard_router
+from app.api.equipment import router as equipment_router
 from app.api.files import router as files_router
+from app.api.lab import router as lab_router
+from app.api.reservation import router as reservation_router
 from app.api.user import router as user_router
 from app.common.response import Response
 
-# 所有业务接口统一以 /api 开头，方便前端区分接口路径与页面路径
+# 所有业务接口统一以 /api 开头
 api_router = APIRouter(prefix="/api")
 
-# 注册权限认证路由（/api/auth/*）
-api_router.include_router(auth_router)
-# 注册用户信息路由（/api/user/*）
-api_router.include_router(user_router)
-# 注册文件管理路由（/api/files/*，第 10 章新增）
-api_router.include_router(files_router)
+# 注册各业务模块子路由
+api_router.include_router(auth_router)  # /api/auth/*
+api_router.include_router(user_router)  # /api/user/*
+api_router.include_router(files_router)  # /api/files/*
+api_router.include_router(lab_router)  # /api/lab/*（第 15 章新增）
+api_router.include_router(equipment_router)  # /api/equipment/*（第 16 章新增）
+api_router.include_router(reservation_router)  # /api/reservation/*（第 18 章新增）
+api_router.include_router(ai_router)  # /api/ai/*（第 20 章新增）
+api_router.include_router(dashboard_router)  # /api/dashboard/*（第 26 章新增）
 
 
 @api_router.get("/health", tags=["系统检测"], summary="后端健康检查接口")

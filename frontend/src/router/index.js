@@ -19,11 +19,22 @@ const router = createRouter({
       children: [
         { path: 'home', name: 'Home', component: () => import('@/views/Home.vue') },
         { path: 'lab', name: 'Lab', component: () => import('@/views/Lab.vue') },
+        { path: 'lablist', name: 'LabList', component: () => import('@/views/LabList.vue') },
+        {
+          path: 'lab-equipment',
+          name: 'LabEquipment',
+          component: () => import('@/views/LabEquipment.vue')
+        },
         { path: 'equipment', name: 'Equipment', component: () => import('@/views/Equipment.vue') },
         {
           path: 'my-reservation',
           name: 'MyReservation',
           component: () => import('@/views/MyReservation.vue')
+        },
+        {
+          path: 'reservation-audit',
+          name: 'AuditReservation',
+          component: () => import('@/views/AuditReservation.vue')
         },
         { path: 'user', name: 'User', component: () => import('@/views/User.vue') },
         { path: 'ai-chat', name: 'AIChat', component: () => import('@/views/AIChat.vue') },

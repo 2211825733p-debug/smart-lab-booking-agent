@@ -58,6 +58,12 @@
               <span>系统首页</span>
             </el-menu-item>
 
+            <!-- 学生端只读浏览实验室入口（第 17 章新增；管理员也可点或用下方管理页） -->
+            <el-menu-item index="/manager/lablist" v-if="userInfo?.role === 'student'">
+              <el-icon><OfficeBuilding /></el-icon>
+              <span>实验室列表</span>
+            </el-menu-item>
+
             <!-- 仅管理员可见的管理菜单（注意：前端隐藏只是体验优化，真正权限安全由后端 get_current_admin 兜底） -->
             <el-menu-item index="/manager/lab" v-if="userInfo?.role === 'admin'">
               <el-icon><House /></el-icon>
@@ -66,6 +72,10 @@
             <el-menu-item index="/manager/equipment" v-if="userInfo?.role === 'admin'">
               <el-icon><Setting /></el-icon>
               <span>设备列表管理</span>
+            </el-menu-item>
+            <el-menu-item index="/manager/reservation-audit" v-if="userInfo?.role === 'admin'">
+              <el-icon><Checked /></el-icon>
+              <span>预约审核管理</span>
             </el-menu-item>
             <el-menu-item index="/manager/user" v-if="userInfo?.role === 'admin'">
               <el-icon><User /></el-icon>
