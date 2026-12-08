@@ -7,6 +7,8 @@
 4. 公开静态目录 /uploads 仅允许图片后缀与图片 MIME 类型（审计 #2）
 """
 
+import json
+import threading
 import uuid
 
 import pytest
@@ -14,6 +16,7 @@ import pytest
 from app.config import Settings, UPLOAD_DIR, validate_runtime_security
 from app.database import SessionLocal
 from app.models.user import User
+from app.services import auth_service
 from tests.conftest import asgi_raw_request, asgi_request, login_and_get_token
 
 
@@ -89,6 +92,40 @@ def test_jwt_revocation_on_logout_password_change_and_admin_reset():
 
         st_after_reset, _, _ = asgi_request("GET", "/api/user/me", token=token3)
         assert st_after_reset == 401
+
+        # 4. 5 线程并发吊销（logout）：验证数据库原子自增 token_version = token_version + 1 无丢失更新！
+        db_before = SessionLocal()
+        try:
+            u_before = db_before.get(User, created_user_id)
+            start_tv = u_before.token_version
+        finally:
+            db_before.close()
+
+        barrier = threading.Barrier(5)
+
+        def concurrent_logout():
+            db_t = SessionLocal()
+            try:
+                u_t = db_t.get(User, created_user_id)
+                barrier.wait()
+                auth_service.logout(db_t, u_t)
+            finally:
+                db_t.close()
+
+        threads = [threading.Thread(target=concurrent_logout) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        db_after = SessionLocal()
+        try:
+            u_after = db_after.get(User, created_user_id)
+            assert u_after.token_version == start_tv + 5, (
+                f"期望原子自增 5 次达到 {start_tv + 5}，实际 {u_after.token_version}"
+            )
+        finally:
+            db_after.close()
     finally:
         if created_user_id is not None:
             db = SessionLocal()
@@ -119,9 +156,20 @@ def test_public_upload_only_allows_images():
         content_type=f"multipart/form-data; boundary={boundary}",
         token=token,
     )
-    assert '"code":400' in pdf_raw.replace(" ", ""), pdf_raw
+    assert json.loads(pdf_raw)["code"] == 400, pdf_raw
 
-    # 2. 合法 PNG 上传成功并清理磁盘测试文件
+    # 2. 伪造 .png 后缀 + 伪造 image/png MIME，但实际内容为非图片字节 -> 魔数校验必须 400 拦截！
+    _, _, spoof_raw = asgi_raw_request(
+        "POST",
+        "/api/files/upload",
+        body_bytes=build_multipart("evil.png", "image/png", b"MZ\x90\x00not_a_real_png_script"),
+        content_type=f"multipart/form-data; boundary={boundary}",
+        token=token,
+    )
+    spoof_json = json.loads(spoof_raw)
+    assert spoof_json["code"] == 400 and "伪造" in spoof_json["message"], spoof_json
+
+    # 3. 合法 PNG（真实 PNG 文件头魔数）上传成功并清理磁盘测试文件
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
     _, _, png_raw = asgi_raw_request(
         "POST",
@@ -130,8 +178,6 @@ def test_public_upload_only_allows_images():
         content_type=f"multipart/form-data; boundary={boundary}",
         token=token,
     )
-    import json
-
     png_json = json.loads(png_raw)
     assert png_json["code"] == 200, png_json
     saved_file = UPLOAD_DIR / png_json["data"]["disk_name"]

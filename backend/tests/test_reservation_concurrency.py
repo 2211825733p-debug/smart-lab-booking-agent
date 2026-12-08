@@ -217,3 +217,68 @@ def test_reservation_intervals_cross_conflict_concurrency_and_locks():
                 db_clean.commit()
             finally:
                 db_clean.close()
+
+
+def test_concurrent_equipment_migration_and_update_no_keyerror():
+    """验证并发迁移设备与更新设备交错执行时，快照回滚重试生效，绝不出现 KeyError/500 或死锁。"""
+    db_init = SessionLocal()
+    temp_eq_id: int | None = None
+    try:
+        labs = db_init.query(Lab).filter(Lab.status == 1).order_by(Lab.id.asc()).all()
+        assert len(labs) >= 2
+        lab_a, lab_b = labs[0].id, labs[1].id
+        temp_eq = Equipment(lab_id=lab_a, name="并发迁移测试设备_tmp", spec="T-1", quantity=1, status=1)
+        db_init.add(temp_eq)
+        db_init.commit()
+        db_init.refresh(temp_eq)
+        temp_eq_id = temp_eq.id
+    finally:
+        db_init.close()
+
+    errors: list[Exception] = []
+    barrier = threading.Barrier(2)
+
+    def move_worker():
+        db_w = SessionLocal()
+        try:
+            barrier.wait()
+            equipment_service.update_equipment(
+                db_w, temp_eq_id, EquipmentUpdateRequest(lab_id=lab_b)
+            )
+        except Exception as exc:
+            db_w.rollback()
+            errors.append(exc)
+        finally:
+            db_w.close()
+
+    def edit_worker():
+        db_w = SessionLocal()
+        try:
+            barrier.wait()
+            equipment_service.update_equipment(
+                db_w, temp_eq_id, EquipmentUpdateRequest(spec="T-2-并发修改")
+            )
+        except Exception as exc:
+            db_w.rollback()
+            errors.append(exc)
+        finally:
+            db_w.close()
+
+    try:
+        t1 = threading.Thread(target=move_worker)
+        t2 = threading.Thread(target=edit_worker)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert len(errors) == 0, f"并发迁移/更新不应触发异常（特别是 KeyError）：{errors}"
+    finally:
+        if temp_eq_id is not None:
+            db_clean = SessionLocal()
+            try:
+                db_clean.query(Equipment).filter(Equipment.id == temp_eq_id).delete(
+                    synchronize_session=False
+                )
+                db_clean.commit()
+            finally:
+                db_clean.close()

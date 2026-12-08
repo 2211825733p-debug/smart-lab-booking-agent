@@ -33,7 +33,27 @@ router = APIRouter(prefix="/files", tags=["文件管理"])
 CHUNK_SIZE = 64 * 1024
 
 
-@router.post("/upload", summary="上传文件（需登录）")
+def _matches_image_magic(ext: str, header: bytes) -> bool:
+    """
+    通过真实文件头魔数（Magic Bytes）验证字节内容与所宣称图片后缀一致（二轮审计加固 #2）：
+    - JPEG: FF D8 FF
+    - PNG : 89 50 4E 47 0D 0A 1A 0A
+    - GIF : GIF87a / GIF89a
+    - WebP: RIFF....WEBP
+    彻底防止把可执行文件/脚本改名成 .png 并伪造 image/png MIME 绕过上传校验！
+    """
+    if ext in (".jpg", ".jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    if ext == ".png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == ".gif":
+        return header.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    return False
+
+
+@router.post("/upload", summary="上传公开图片（需登录，后缀 + MIME + 文件头魔数三重校验）")
 async def upload_file(
     # UploadFile = File(...) 是 FastAPI 接收 multipart/form-data 文件表单的标准写法（需安装 python-multipart）
     file: UploadFile = File(...),
@@ -41,12 +61,12 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
 ):
     """
-    接收前端上传的文件并保存到 backend/uploads/ 目录，返回可直接访问的 /uploads/xxx 路径。
+    接收前端上传的图片并保存到 backend/uploads/ 目录，返回可直接访问的 /uploads/xxx 路径。
     """
     if not file.filename:
         raise BusinessException(message="上传文件名不能为空", code=400)
 
-    # 1. 只取纯文件名（剥掉可能夹带的目录路径如 ../../evil.jpg），再提取小写后缀 + MIME 双重校验
+    # 1. 只取纯文件名（剥掉可能夹带的目录路径如 ../../evil.jpg），再提取小写后缀 + 非空 MIME 校验
     original_name = os.path.basename(file.filename)
     ext = Path(original_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -54,10 +74,10 @@ async def upload_file(
             message=f"公开图片上传仅支持 jpg/png/gif/webp 格式，不支持：{ext or '无后缀'}",
             code=400,
         )
-    content_type = (file.content_type or "").lower()
-    if content_type and content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+    content_type = (file.content_type or "").strip().lower()
+    if not content_type or content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
         raise BusinessException(
-            message=f"文件内容类型（{content_type}）不是合法图片格式",
+            message=f"文件内容类型（{content_type or '空'}）不是合法图片格式",
             code=400,
         )
 
@@ -65,14 +85,22 @@ async def upload_file(
     disk_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}{ext}"
     save_path = UPLOAD_DIR / disk_name
 
-    # 3. 流式分块写入磁盘并实时统计真实字节数（不依赖可能为空的 file.size）
+    # 3. 流式分块读取：首块先校验真实图片文件头魔数，再边写边统计真实字节数
     total_size = 0
+    header_checked = False
     try:
         with open(save_path, "wb") as f:
             while True:
                 chunk = await file.read(CHUNK_SIZE)
                 if not chunk:
                     break
+                if not header_checked:
+                    header_checked = True
+                    if not _matches_image_magic(ext, chunk[:16]):
+                        raise BusinessException(
+                            message="文件内容与图片格式不符（疑似伪造扩展名），拒绝上传",
+                            code=400,
+                        )
                 total_size += len(chunk)
                 if total_size > MAX_FILE_SIZE:
                     raise BusinessException(

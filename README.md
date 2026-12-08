@@ -20,7 +20,7 @@ cd D:\projects\my-lab-agent\backend
 ```
 - 后端根地址：http://127.0.0.1:8000/
 - **Swagger 交互式接口文档**：http://127.0.0.1:8000/docs
-- **一键运行自动化回归测试（8 项全栈测试）**：
+- **一键运行自动化回归测试（9 项全栈测试）**：
   ```powershell
   cd D:\projects\my-lab-agent\backend
   .\.venv\Scripts\pytest.exe -v

@@ -42,12 +42,16 @@ def login(db: Session, data: LoginRequest) -> LoginResponse:
 
 def logout(db: Session, current_user: User) -> None:
     """
-    服务端主动退出登录（修复审计发现 #6）：
-    递增当前用户的 token_version，令该账号此前签发的所有 JWT 立即失效，
-    不再仅依赖前端清空 localStorage！
+    服务端主动退出登录（二轮审计加固：数据库原子自增防并发丢失更新）：
+    使用 SQL 表达式 `token_version = token_version + 1` 在 InnoDB 行锁下原子递增，
+    避免并发吊销请求读到相同旧版本号导致丢失更新！
     """
-    current_user.token_version += 1
+    db.query(User).filter(User.id == current_user.id).update(
+        {User.token_version: User.token_version + 1},
+        synchronize_session=False,
+    )
     db.commit()
+    db.refresh(current_user)
 
 
 def register(db: Session, data: RegisterRequest) -> UserResponse:

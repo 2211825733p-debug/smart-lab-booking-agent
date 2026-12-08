@@ -25,6 +25,23 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
   },
+  build: {
+    // 生产分包优化（Vite 8 Rolldown）：把 Vue 全家桶、Element Plus 组件、图标库与 Markdown 渲染器独立拆包，
+    // 提升浏览器长缓存命中率并大幅降低首屏单文件体积
+    chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-vue', test: /node_modules[\\/](vue|vue-router|@vue)/, priority: 30 },
+            { name: 'vendor-el-icons', test: /node_modules[\\/]@element-plus[\\/]icons-vue/, priority: 25 },
+            { name: 'vendor-element', test: /node_modules[\\/]element-plus/, priority: 20 },
+            { name: 'vendor-markdown', test: /node_modules[\\/](marked|dompurify)/, priority: 15 }
+          ]
+        }
+      }
+    }
+  },
   server: {
     proxy: {
       // 只要前端请求路径以 /api 开头（例如 /api/auth/login），Vite 就会自动代为转发到后端 FastAPI

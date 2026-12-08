@@ -52,9 +52,10 @@ def update_password(db: Session, user: User, data: PasswordUpdateRequest) -> Non
         raise BusinessException(message="新密码不能与原密码相同", code=400)
 
     user.password = hash_password(data.new_password)
-    # 改密成功后递增 token_version，强制撤销该账号所有旧 JWT 会话！
-    user.token_version += 1
+    # 使用 SQL 原子表达式递增 token_version（SET token_version = token_version + 1），彻底消除并发丢失更新！
+    user.token_version = User.token_version + 1
     db.commit()
+    db.refresh(user)
 
 
 # ==================== 第 13–14 章：管理员用户管理业务 ====================
@@ -160,9 +161,9 @@ def update_user(
             continue
         setattr(user, field, value)
 
-    # 若管理员禁用了账号或变更了角色权限，同步递增 token_version 令旧会话立即失效
+    # 若管理员禁用了账号或变更了角色权限，数据库原子递增 token_version 令旧会话立即失效
     if user.status != old_status or user.role != old_role:
-        user.token_version += 1
+        user.token_version = User.token_version + 1
 
     db.commit()
     db.refresh(user)
@@ -200,7 +201,8 @@ def reset_user_password(db: Session, user_id: int) -> str:
         raise BusinessException(message="用户不存在", code=404)
 
     user.password = hash_password(DEFAULT_RESET_PASSWORD)
-    # 管理员重置密码后递增 token_version，强制踢下线该用户的全部旧会话
-    user.token_version += 1
+    # 管理员重置密码后数据库原子递增 token_version，强制踢下线该用户的全部旧会话
+    user.token_version = User.token_version + 1
     db.commit()
+    db.refresh(user)
     return DEFAULT_RESET_PASSWORD
