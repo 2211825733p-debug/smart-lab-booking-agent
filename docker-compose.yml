@@ -1,0 +1,78 @@
+# ==============================================================================
+# 智能实验室预约系统 · 一键 Docker Compose 编排（MySQL 8.0 + FastAPI + Vue/Nginx）
+# 使用方法：
+#   1. 在仓库根目录执行：docker compose up -d --build
+#   2. 首次启动会自动建库、初始化默认测试账号与 3 间实验室 + 6 台设备
+#   3. 访问 http://localhost:5173/（默认账号：admin / admin123，student / 123456）
+# 说明：
+#   - 不填 LLM_API_KEY 时，全部传统预约/管理/看板功能均可正常使用；
+#   - 填入任意 OpenAI 兼容 API Key 后，即可启用 AI 智能助手（RAG + LangGraph + SSE）。
+# ==============================================================================
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: lab-agent-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      MYSQL_DATABASE: lab_agent
+      TZ: Asia/Shanghai
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-123456}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: lab-agent-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-123456}@mysql:3306/lab_agent
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-to-a-32-char-random-secret-key}
+      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-24}
+      JWT_ALGORITHM: HS256
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-60}
+      HF_HOME: /app/data/hf_cache
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-small-zh-v1.5}
+      TZ: Asia/Shanghai
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_chroma:/app/data/chroma
+      - hf_cache:/app/data/hf_cache
+    command: >
+      sh -c "python init_admin.py && python init_demo_data.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: lab-agent-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  mysql_data:
+  backend_uploads:
+  backend_chroma:
+  hf_cache:

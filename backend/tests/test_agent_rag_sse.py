@@ -17,6 +17,8 @@ import json
 from typing import AsyncIterator
 from unittest.mock import patch
 
+import pytest
+
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
@@ -217,6 +219,7 @@ def test_server_side_action_confirmation_gate_and_sse_stream():
                 db_clean.close()
 
 
+@pytest.mark.rag
 def test_rag_chinese_semantic_recall_and_noise_rejection():
     """验证本地 ChromaDB + BGE 中文向量库 4/4 Top-1 召回及闲聊 0 噪声过滤。"""
     kb_service.warmup()

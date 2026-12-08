@@ -1,7 +1,6 @@
-# 项目截图存放目录
+# 项目真实运行截图
 
-将以下 3~4 张真实运行截图放入本目录后，根目录 `README.md` 即可自动展示精美预览图：
-
-1. `ai-agent-confirm.png` — AI 智能助手 SSE 流式过程可见 + 🛡️ 服务端二次确认卡片
-2. `home-dashboard.png` — 首页聚合数据统计看板与近期预约动态
-3. `reservation-audit.png` — 管理员预约审核管理页 / 学生预约弹窗
+- `home-dashboard.png` — 首页聚合数据看板（管理员视角：实时统计卡片、快捷入口与近期预约动态）
+- `ai-agent-chat.png` — AI 智能实验室助手（LangGraph Agent · SSE 流式对话界面）
+- `lab-reserve-dialog.png` — 学生端开放实验室列表与复用预约弹窗
+- `reservation-audit.png` — 管理员全站预约审核管理页

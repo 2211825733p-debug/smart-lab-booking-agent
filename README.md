@@ -2,67 +2,162 @@
 
 # 🧪 智能实验室预约系统（Smart Lab Booking Agent）
 
-**基于 FastAPI + LangGraph + ChromaDB RAG + Vue 3 的全栈 AI Agent 实战系统**
+**基于 FastAPI + LangGraph + ChromaDB RAG + Vue 3 的全栈 AI 智能实验室预约与管理系统**
 
+[![CI](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)](https://langchain-ai.github.io/langgraph/)
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![Element Plus](https://img.shields.io/badge/Element%20Plus-2.14-409EFF)](https://element-plus.org/)
-[![Tests](https://img.shields.io/badge/pytest-11%20passed-2ea44f)](backend/tests/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-*不止是 CRUD + 套壳聊天框：包含父行悲观锁防超卖、三表 `joinedload` 消灭 3N+1、本地中文 RAG 增量向量库、LangGraph 闭包鉴权 7 工具、服务端一次性 Nonce 二次确认闸门、SSE 过程可见打字机流式输出、SQL 原子 `token_version` 会话吊销与 11 项一键可复现 `pytest` 回归测试。*
+> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI.
 
-[快速启动](#-5-分钟本地极速启动) · [核心工程亮点](#-六大核心工程亮点对比原版教程升级) · [系统架构](#-系统整体架构与-agent-确认时序) · [自动化测试](#-一键运行自动化回归测试) · [配套学习与面试宝典](#-配套开源学习与面试资料)
+[效果截图](#-真实运行截图) · [快速启动](#-快速启动docker--本地开发) · [架构与工程亮点](#-系统架构与关键工程实现) · [自动化测试与 CI](#-自动化测试与-ci) · [学习与面试资料](#-随仓开源的学习与面试资料)
 
 </div>
 
 ---
 
-## 🌟 项目简介
+## 📸 真实运行截图
 
-本项目基于 B 站 27 集实战教程 [《【AI项目实战】FastAPI + LangGraph 从零开发智能实验室预约系统》](https://www.bilibili.com/video/BV13hbP6zEUd)（UP 主：程序员青戈）从零完整复现，并进行了 **20+ 项企业级并发、安全与工程化深度重构**。
+### 首页聚合数据看板（管理员 / 学生双视角）
+![首页聚合看板](docs/screenshots/home-dashboard.png)
 
-全项目所有前后端源码均附带**通俗易懂的中文学习级注释**，并随仓开源了 **逐章大白话知识点精讲、原版差异升级对照表、30 题面试宝典** 以及 **11 项直连真实 MySQL / ChromaDB 的 `pytest` 回归测试**，适合：
-- 🎓 正在学习 FastAPI / Vue 3 / RAG / LangGraph Agent 的全栈与 AI 应用开发学习者；
-- 💼 准备校招或初级全栈 / AI 应用工程岗面试，需要高含金量、经得起源码级追问的实战作品参考。
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/ai-agent-chat.png" alt="AI 智能助手" />
+      <br />
+      <sub><b>AI 智能助手（LangGraph Agent · SSE 流式过程可见）</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/lab-reserve-dialog.png" alt="学生预约弹窗" />
+      <br />
+      <sub><b>学生端实验室浏览与复用预约弹窗</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/reservation-audit.png" alt="管理员预约审核管理" width="76%" />
+      <br />
+      <sub><b>管理员全站预约审核管理（按实验室 / 状态筛选 + 单向状态机）</b></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 🔥 六大核心工程亮点（对比原版教程升级）
+## ✨ 你能用它做什么？
 
-| 领域 | 核心设计实现 | 可复现验证（`backend/tests/`） |
-|---|---|---|
-| **🔒 预约并发防超卖与锁顺序** | 7 重前置校验 + 左闭右开半开区间 `[s1, e1)` 冲突判定 + 整间/设备交叉互斥矩阵；统一按 **`labs → equipments → reservations`** 升序加 `SELECT ... FOR UPDATE` 悲观锁，设备并发迁移内置快照漂移回滚重试，关闭/缩窄实验室时段自动拦截已有有效预约 | 5 线程 `Barrier` 并发抢约严格 **1 成功 / 4 拦截（0 超卖）** + 并发迁移 0 死锁/0 报错 |
-| **⚡ N+1 查询治理与后台调度** | 设备列表、预约列表、首页近期动态全部使用 `joinedload` 预加载；过期未审核预约采用 `lifespan` 后台协程 + `asyncio.to_thread` + 单条 SQL 批量 `UPDATE`，停机优雅取消 | SQLAlchemy 事件监听器实测预约分页严格仅执行 **2 条 SQL**（1 COUNT + 1 JOIN） |
-| **🛡️ LangGraph 闭包鉴权与并行隔离** | 7 大业务工具由 `build_tools(user_id)` 闭包工厂构建，**物理零暴露 `user_id`** 防 Prompt 注入越权；每个数据库工具独立短借/快还 `SessionLocal()`，彻底消灭 `ToolNode` 多线程并行共享 Session 竞态 | 6 线程并发调用同一工具集 **0 错误**，JSON Schema 全量审计 0 `user_id` |
-| **🔐 AI 写操作服务端二次确认闸门** | 写工具降级为 `prepare_lab_reservation` / `prepare_cancel_reservation` 只生成绑定 `user_id` + **5 分钟 TTL + 一次性 Nonce** 的服务端草案；SSE 推送 `action_confirm` 卡片，仅用户亲自点击调鉴权接口 `/confirm` 原子消费后才真正写库 | 调工具 **0 写库**、跨用户确认 **403**、本人确认 **200**、重放同一 Nonce **404** |
-| **⚡ SSE 流式过程可见 + 本地中文 RAG** | 后端 `astream_events(v2)` 实时推送 `status / tool_start / tool_end / action_confirm / token / done`（线程池非阻塞验权、不占 DB 长连接）；前端原生 `fetch + ReadableStream + TextDecoder(stream:true) + AbortController` 实现防断包打字机与一键停止生成；`ChromaDB(cosine)` + 本地 `bge-small-zh-v1.5` + MD5 增量同步 + `0.45` 阈值防闲聊噪声 | 实测完整 SSE 7 帧协议 + 4/4 中文规章 Top-1 召回 + 闲聊 0 噪声注入 |
-| **🧱 全链路 Web 安全加固** | `JWT + users.token_version` 数据库原子自增即时吊销旧会话（退登/改密/重置/变权生效）；`bcrypt` UTF-8 72 字节中文校验防 500；`marked + DOMPurify` 防 Markdown XSS；公开图片上传实行**后缀 + MIME 严格配对 + 16 字节文件头魔数 + 流式 10MB 限大小**；`APP_ENV=prod` 启动密钥强检 | 5 线程并发登出精确 `+5` 无丢失更新；伪造 `.png` 字节流与 `.jpg`/`image/png` 错配均 `400` 拦截 |
+- **学生端**：浏览开放中的实验室与设备 → 提交整间实验室或单台设备预约 → 在「我的预约」查看状态或取消待审核预约 → 在「AI 智能助手」用自然语言查规章、查实时空闲实验室/设备、发起预约或取消预约草案。
+- **管理员端**：查看全站聚合统计看板 → 管理用户（含一键重置密码与防自锁保护）、实验室与设备 → 在「预约审核管理」集中通过或拒绝待审核预约 → 超过结束时间仍未审核的预约由后台定时任务自动释放。
+- **AI 智能体闭环**：结合本地中文规章知识库（RAG）与实时数据库工具（LangGraph），流式展示每一步思考与工具调用；涉及提交/取消预约的写操作**只生成服务端待确认卡片**，经用户亲自点击「确认执行」后才写入 MySQL。
 
 ---
 
-## 🗺️ 系统整体架构与 Agent 确认时序
+## 🚀 快速启动（Docker / 本地开发）
 
-### 1. 全栈分层架构
+> **大模型 API Key 说明（必读）：**
+> - **不填写 `LLM_API_KEY` 也能正常使用**：登录注册、个人中心、用户/实验室/设备管理、预约提交与冲突检测、取消/审核、首页看板等**全部传统业务功能均不依赖大模型 Key**。
+> - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
+> - **首次 RAG 向量模型下载**：首次启动或首次调用知识库检索时，会下载 `BAAI/bge-small-zh-v1.5`（约 95 MB，受网络影响约 1–3 分钟），之后会缓存在 `HF_HOME` 目录中离线复用。
+
+### 方式一：Docker Compose 一键启动（推荐）
+
+无需本地安装 Python、Node 或 MySQL，一条命令拉起全套服务（自动建库并写入演示账号与示例实验室/设备）：
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/2211825733p-debug/smart-lab-booking-agent.git
+cd smart-lab-booking-agent
+
+# 2. （可选）如需体验 AI 对话，可在当前终端注入你的大模型 Key（不设也可直接启动传统功能）
+# Linux/macOS: export LLM_API_KEY="sk-your-key"
+# Windows PS : $env:LLM_API_KEY="sk-your-key"
+
+# 3. 构建并启动 MySQL 8.0 + FastAPI + Vue/Nginx（首次构建约需 2–4 分钟）
+docker compose up -d --build
+```
+
+启动完成后访问：
+- 前端页面：`http://localhost:5173/`
+- 后端 Swagger 文档：`http://127.0.0.1:8000/docs`
+- 数据库探活接口：`http://127.0.0.1:8000/api/health`
+
+### 方式二：本地开发环境启动
+
+环境要求：**Python 3.12+**、**Node.js 22+**、**MySQL 5.7 / 8.0**（新建空库 `lab_agent`，字符集 `utf8mb4`）。
+
+```bash
+# 1. 准备 MySQL 空库
+# CREATE DATABASE IF NOT EXISTS lab_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+# 2. 启动后端（8000 端口）
+cd backend
+python -m venv .venv
+# Windows 激活：.\.venv\Scripts\activate  |  macOS/Linux：source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # 按注释修改 DATABASE_URL / JWT_SECRET_KEY / 可选 LLM_API_KEY
+python init_admin.py      # 写入本地开发测试账号（幂等，可重复执行）
+python init_demo_data.py  # 写入 3 间演示实验室与 6 台设备（幂等）
+uvicorn app.main:app --reload
+
+# 3. 新开终端启动前端（5173 端口）
+cd frontend
+npm install
+npm run dev
+```
+
+**默认本地演示账号（由 `init_admin.py` 生成，仅供本地开发体验，请勿用于线上环境）：**
+- 管理员：`admin` / `admin123`
+- 学生：`student` / `123456`
+
+---
+
+## 🧪 自动化测试与 CI
+
+本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)：每次推送到 `main` 或发起 PR 时，云端都会自动拉起 **MySQL 8.0 容器** 运行核心后端回归测试并执行前端生产构建（见顶部实时 CI 徽章）。
+
+本地复现命令：
+
+```bash
+# 后端全量测试（11 项，包含需要本地 BGE 模型的 RAG 中文语义召回用例）
+cd backend
+pytest -v
+
+# 仅运行不依赖本地向量模型的 10 项核心测试（与 GitHub Actions CI 一致）
+pytest -v -m "not rag"
+
+# 前端生产打包
+cd frontend
+npm run build
+```
+
+覆盖范围：5 线程并发抢约防超卖（1 成功 / 4 冲突）、并发设备迁移快照漂移重试、实验室关闭/缩窄时段活跃预约拦截、三表 `joinedload` 2 条 SQL 断言、IDOR 403 越权取消、审核状态机与过期扫描、5 线程并发登出 `token_version` 原子自增、图片魔数与扩展名/MIME 配对拦截、6 线程并发 Agent 工具独立 Session 隔离、服务端二次确认闸门（0 直写 / 跨用户 403 / 重放 404）、SSE 7 帧协议与 RAG 中文召回。
+
+---
+
+## 🗺️ 系统架构与关键工程实现
+
+### 1. 分层架构
 
 ```mermaid
 flowchart LR
     User["浏览器 (Vue 3 + Element Plus)"] --> Router["路由守卫 (JWT + Admin RBAC)"]
-    Router --> Net["Axios 双拦截器 / fetch SSE 解析器"]
+    Router --> Net["Axios 拦截器 / fetch SSE 流解析"]
     Net --> Proxy["Vite 代理 / Nginx (/api, /uploads)"]
-    Proxy --> API["FastAPI 路由层 + 4层全局异常"]
+    Proxy --> API["FastAPI 路由 + 4层全局异常处理"]
     API --> Auth["JWT + token_version 实时鉴权"]
-    Auth --> Biz["统一 Service 层 (单一业务真源)"]
+    Auth --> Biz["Service 单一业务真源"]
     Auth --> Agent["LangGraph StateGraph (7 闭包短连接工具)"]
     Agent --> RAG[("ChromaDB + BGE-small-zh")]
     Agent --> Confirm["服务端一次性 Nonce 确认闸门"]
     Confirm --> Biz
-    Biz --> MySQL[("MySQL 5.7 / 8.0 (InnoDB 行锁)")]
+    Biz --> MySQL[("MySQL (InnoDB 行锁)")]
 ```
 
-### 2. AI 预约两阶段服务端二次确认流程
+### 2. AI 写操作两阶段服务端二次确认时序
 
 ```mermaid
 sequenceDiagram
@@ -75,138 +170,64 @@ sequenceDiagram
     U->>S: POST /api/ai/chat/stream ("帮我约明天 9-10 点物理实验室")
     S->>G: astream_events(v2)
     G-->>S: tool_start / tool_end (get_today -> list_open_labs)
-    G->>C: prepare_lab_reservation (只预检+生成 5 分钟一次性 Nonce，不写库!)
+    G->>C: prepare_lab_reservation (校验 + 生成 5 分钟一次性 Nonce，不写库)
     C-->>G: { requires_confirmation: true, action_id, summary }
     S-->>U: SSE action_confirm 帧 + token 逐字回复
-    Note over U: 页面渲染「🛡️ 待你确认」交互卡片（数据库此时 0 写入）
+    Note over U: 聊天气泡渲染「🛡️ 待你确认」交互卡片（数据库此时 0 写入）
     U->>S: 用户点击「确认执行」-> POST /api/ai/actions/{action_id}/confirm
     S->>C: 重新校验 JWT + 归属人 + 原子消费 Nonce
     C->>DB: reservation_service.create_reservation (父行 FOR UPDATE 防超卖)
-    DB-->>U: ✅ 返回真实预约编号（状态：待审核）
+    DB-->>U: 返回真实预约编号（状态：待审核）
 ```
+
+### 3. 核心工程要点速览
+- **并发预约与统一锁顺序**：`create_reservation`、`update_equipment`、`update_lab` 遵循 `labs → equipments → reservations` 的升序加锁约定，配合左闭右开 `[s1, e1)` 区间判定与整间/设备交叉互斥，防止并发超卖与死锁。
+- **查询治理**：设备列表、预约列表及首页近期动态统一使用 `joinedload` 预加载关联表，避免列表页 N+1 / 3N+1 查询。
+- **LangGraph 并行工具隔离**：`build_tools(user_id)` 仅捕获标量 `user_id`，每个数据库工具独立借还 `SessionLocal()`，避免 `ToolNode` 并行执行时共享同步 ORM Session。
+- **会话安全与输入防护**：`users.token_version` 使用 SQL 表达式 `token_version + 1` 原子递增；密码按 UTF-8 72 字节校验；Markdown 输出经 `marked + DOMPurify` 清洗；公开图片上传校验扩展名/MIME 配对及 16 字节文件头魔数。
 
 ---
 
-## 📸 功能预览
+## ⚠️ 当前单进程部署边界说明
 
-> 提示：将真实运行截图放入 [`docs/screenshots/`](docs/screenshots/) 目录即可在此处自动展示：
-> - **AI 智能助手**：SSE 实时工具调用时间线 + 打字机安全 Markdown + 🛡️ 服务端二次确认卡片 + 一键「停止生成」
-> - **首页聚合看板**：管理员/学生双视角实时统计卡片 + 近期预约动态 + 快捷入口
-> - **预约与审核全闭环**：整间实验室/单台设备复用预约弹窗、我的预约取消、管理员全站筛选审核、60 秒后台过期自动释放
-
----
-
-## 🚀 5 分钟本地极速启动
-
-### 环境要求
-- **Python 3.12+**（推荐搭配 `uv`）
-- **Node.js 22+ / 24+**
-- **MySQL 5.7 / 8.0**（已创建空库 `lab_agent`，字符集 `utf8mb4`）
-
-### 1. 克隆项目并建库
-```sql
-CREATE DATABASE IF NOT EXISTS lab_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-### 2. 配置并启动后端（FastAPI · 8000 端口）
-```bash
-cd backend
-# 创建虚拟环境并安装依赖（推荐 uv，也可使用 pip）
-python -m venv .venv
-# Windows 激活：.\.venv\Scripts\activate   |   macOS/Linux：source .venv/bin/activate
-pip install -r requirements.txt
-
-# 复制环境变量模板并填入你的 MySQL 密码、JWT 密钥与任意 OpenAI 兼容大模型 API Key
-cp .env.example .env
-
-# （可选）一键写入演示账号与 3 间实验室 + 6 台设备
-python init_admin.py
-python init_demo_data.py
-
-# 启动开发服务器（自动建表、线程池预热 RAG 向量库并拉起过期预约定时扫描）
-uvicorn app.main:app --reload
-```
-- 交互式接口文档（Swagger UI）：`http://127.0.0.1:8000/docs`
-- 数据库真实探活检查：`http://127.0.0.1:8000/api/health`
-
-### 3. 启动前端（Vue 3 + Vite · 5173 端口）
-```bash
-cd frontend
-npm install
-npm run dev
-```
-- 浏览器访问：`http://localhost:5173/`
-- 默认演示账号（由 `init_admin.py` 创建，仅供本地开发体验，**切勿用于生产环境**）：
-  - 管理员：`admin` / `admin123`
-  - 学生：`student` / `123456`
+为了保持教学与本地复现的轻量性，当前默认实现面向**单进程部署**，若要扩展至多 Worker / 多实例公网生产环境，建议按以下路径演进：
+1. **待确认票据持久化**：`backend/app/services/action_confirm_service.py` 当前将待确认 Nonce 存于进程内内存字典，进程重启或多 Worker 之间不会共享；生产多实例需迁移至 **Redis（SETEX + Lua 原子校验消费）或 MySQL 持久化表**。
+2. **后台过期定时扫描**：当前在 FastAPI `lifespan` 中启动 60 秒轮询协程，多 Worker 部署会重复扫描；生产环境建议拆分为独立定时任务进程，或结合 MySQL `GET_LOCK` / Redis 分布式锁确保单实例执行。
+3. **入口限流与迁移**：公网暴露前建议在 Nginx/网关层增加登录、上传与 AI 接口限流及用户配额，并使用 Alembic 管理数据库结构迁移。
 
 ---
 
-## 🧪 一键运行自动化回归测试
-
-项目内置 **11 项全栈自动化回归测试**（覆盖并发防超卖、SQL 计数、设备并发迁移、实验室更新拦截、IDOR 403、审核状态机、过期扫描、`token_version` 并发吊销、魔数上传拦截、并行 Agent 工具隔离、服务端确认闸门防重放、RAG 中文召回与 SSE 帧协议）：
-
-```bash
-cd backend
-pytest -v
-```
-实测结果：`11 passed`（0 warnings / 0 errors），前端生产构建 `cd frontend && npm run build` 零警告通过（入口主包 `6.56 kB`）。
-
----
-
-## 📂 核心目录结构
+## 📂 目录结构与随仓学习资料
 
 ```text
-my-lab-agent/
+smart-lab-booking-agent/
+├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL 8.0 + pytest + Vite build）
+├── docker-compose.yml           # MySQL + FastAPI + Vue/Nginx 一键编排
 ├── backend/
-│   ├── app/
-│   │   ├── api/                 # 路由层：auth / user / files / lab / equipment / reservation / ai / dashboard
-│   │   ├── schemas/             # Pydantic 入参校验与脱敏出参（含 UTF-8 72字节、日历/HH:MM、Literal 状态机）
-│   │   ├── services/            # 业务逻辑单一真源：预约并发锁、RAG(kb_service)、LangGraph(agent_*)、确认闸门(action_confirm_service)
-│   │   ├── models/              # SQLAlchemy 2.0 ORM 模型：User(含 token_version) / Lab / Equipment / Reservation
-│   │   ├── dependencies/        # JWT + token_version 实时鉴权与 RBAC 管理员门禁
-│   │   ├── common/              # 统一响应盒 Response/PageResponse 与 4 层全局异常处理
-│   │   ├── utils/               # bcrypt 密码哈希与 PyJWT 工具
-│   │   ├── config.py            # Pydantic Settings 配置 + APP_ENV=prod 启动安全闸门
-│   │   └── main.py              # FastAPI 入口（lifespan 建表/补列/RAG预热/过期扫描 + 静态挂载）
-│   ├── data/kb/                 # RAG 原始规章制度 Markdown（预约规则 / 安全规范 / 开放时间 / 设备使用）
-│   ├── tests/                   # 11 项 pytest 自动化回归测试套件（安全 / 并发锁 / Agent & RAG & SSE）
-│   ├── .env.example             # 环境变量脱敏模板
-│   └── requirements.txt         # Python 精确依赖清单
-├── frontend/
-│   └── src/
-│       ├── api/                 # 接口封装（含 fetch + ReadableStream SSE 解析器与确认接口）
-│       ├── components/          # 通用复用预约弹窗 ReserveDialog.vue
-│       ├── layouts/             # 后台主体框架 Layout.vue（角色菜单 + 服务端退登）
-│       ├── router/              # 路由表 + 登录/管理员双层前置守卫 + 404 兜底
-│       ├── utils/               # Axios 双拦截器(401防抖锁)、DOMPurify Markdown 安全渲染器、响应式用户状态
-│       └── views/               # 完整 12 个业务页（含 AIChat 流式过程可见与确认卡片、Home 聚合看板、审核/管理页）
-├── docs/screenshots/            # 项目演示截图目录
-├── notes/                       # 随仓开源的学习与面试宝典（见下方导航）
-└── LICENSE                      # MIT 开源协议
+│   ├── app/                     # FastAPI 分层源码（api / schemas / services / models / dependencies / common / utils）
+│   ├── data/kb/                 # RAG 实验室规章制度 Markdown（预约规则 / 安全规范 / 开放时间 / 设备使用）
+│   └── tests/                   # 11 项 pytest 回归测试套件
+├── frontend/                    # Vue 3 + Element Plus + Vite 8（含 SSE 流式解析、DOMPurify、分包构建与 Nginx 配置）
+├── docs/screenshots/            # 真实界面截图
+└── notes/                       # 随仓开源学习与面试资料
 ```
 
----
+### 📚 随仓开源的学习与面试资料
 
-## 📚 配套开源学习与面试资料
-
-| 资料文档 | 适合场景 |
+| 资料文档 | 内容说明 |
 |---|---|
-| [`notes/逐章大白话知识点精讲.md`](notes/逐章大白话知识点精讲.md) | **日常学习首选**：第 01–26 章全套人话版教科书，讲清每个知识点是什么、为什么这么写、怎么避坑 |
-| [`notes/逐章优化与原版课程差异对照表.md`](notes/逐章优化与原版课程差异对照表.md) | **简历亮点提炼**：逐章对照我们相比原版课程修复的 20+ 项 Bug、并发锁、安全加固与测试闭环 |
-| [`notes/FastAPI-LangGraph-智能实验室预约系统-面试题库与深度解析.md`](notes/FastAPI-LangGraph-智能实验室预约系统-面试题库与深度解析.md) | **面试冲刺宝典**：30 道高频真题 + 30 秒口语话术 + 4 个排坑故事 + 白板手写演练 |
-| [`notes/FastAPI-LangGraph-智能实验室预约系统-学习笔记.md`](notes/FastAPI-LangGraph-智能实验室预约系统-学习笔记.md) | **课程全景地图**：27 集完整大纲、数据库 ER 图与模块演进总览 |
+| [`notes/逐章大白话知识点精讲.md`](notes/逐章大白话知识点精讲.md) | 第 01–26 章通俗版知识点精讲，适合边看代码边理解底层原理 |
+| [`notes/逐章优化与原版课程差异对照表.md`](notes/逐章优化与原版课程差异对照表.md) | 逐章记录相比原版课程修复的 Bug、并发锁、安全加固与测试补全 |
+| [`notes/FastAPI-LangGraph-智能实验室预约系统-面试题库与深度解析.md`](notes/FastAPI-LangGraph-智能实验室预约系统-面试题库与深度解析.md) | 30 道项目高频面试题、口语回答思路与排坑复盘 |
+| [`notes/FastAPI-LangGraph-智能实验室预约系统-学习笔记.md`](notes/FastAPI-LangGraph-智能实验室预约系统-学习笔记.md) | 27 集课程大纲与数据库/模块演进总览 |
 
 ---
 
-## 🙏 致谢与来源
+## 🤝 参与贡献与致谢
 
+- 欢迎提交 Issue 或 PR，详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 - **原版免费视频教程**：[B 站 · 【AI项目实战】FastAPI + LangGraph 从零开发智能实验室预约系统（UP 主：程序员青戈 · 共 27 集）](https://www.bilibili.com/video/BV13hbP6zEUd)
 - **官方免费文字文档**：[ai.codenice.cn/free/ai-smart-lab-booking](https://ai.codenice.cn/free/ai-smart-lab-booking)
-- **社区开源参考仓库**：[GitHub · glfs11/lab-agent](https://github.com/glfs11/lab-agent)
+- **社区参考实现**：[GitHub · glfs11/lab-agent](https://github.com/glfs11/lab-agent)
 
----
-
-## 📄 开源协议
-
-本项目采用 [MIT License](LICENSE) 开源协议，欢迎自由学习、二次开发与 Star 支持！如果这个项目和配套笔记帮到了你，点一颗 ⭐ **Star** 就是最大的鼓励！
+本项目采用 [MIT License](LICENSE) 开源。如果源码、测试用例或学习笔记对你有帮助，欢迎点一颗 ⭐ **Star**！

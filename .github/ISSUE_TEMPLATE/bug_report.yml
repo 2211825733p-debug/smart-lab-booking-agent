@@ -1,0 +1,30 @@
+name: Bug 报告
+description: 报告运行报错、功能异常或文档错误
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述你遇到了什么问题，以及原本期望的结果
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动后端与前端
+        2. 登录账号并操作 ...
+        3. 出现报错 ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境（请勿粘贴真实密码或 API Key）
+      placeholder: |
+        - 操作系统：Windows 11 / macOS / Ubuntu
+        - Python 版本：
+        - Node.js 版本：
+        - MySQL 版本：

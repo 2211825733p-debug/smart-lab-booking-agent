@@ -1,0 +1,16 @@
+name: 功能建议
+description: 提出新功能、工程优化或学习笔记补充想法
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 功能或优化建议
+      description: 简述你希望新增的能力或希望改进的现有模块
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与价值
+      description: 该改进能解决什么痛点？
