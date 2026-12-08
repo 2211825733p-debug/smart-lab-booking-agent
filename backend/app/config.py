@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # RAG 向量知识库与本地 HuggingFace 模型缓存配置（第 22 章新增，严格落盘 D 盘不占 C 盘！）
     HF_HOME: str = r"D:\cache\hf"
     EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-zh-v1.5"
+    # 是否在后端启动后于后台异步预热 RAG 模型（设为 false 可延迟到首次检索时加载，避免离线/CI 冒烟触发外网下载）
+    RAG_WARMUP_ON_STARTUP: bool = True
 
     # 指定从后端根目录的 .env 文件读取配置，忽略暂未定义的额外配置项
     model_config = SettingsConfigDict(

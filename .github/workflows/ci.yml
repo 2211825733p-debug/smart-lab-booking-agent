@@ -77,8 +77,8 @@ jobs:
           npm run build
 
   docker-build:
-    # 校验 docker-compose.yml 语法并验证前后端镜像可正常构建（仅构建，不推送任何镜像）
-    name: Docker Compose & Image Build
+    # 校验 docker-compose.yml 语法、构建前后端镜像并执行全栈 Compose 冒烟验证（不推送镜像，不依赖大模型 Key 与外网模型下载）
+    name: Docker Compose & Full-Stack Smoke
     runs-on: ubuntu-latest
 
     steps:
@@ -91,20 +91,124 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build backend Docker image (verify only, no push)
+      - name: Build backend Docker image (load locally, no push)
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           file: ./backend/Dockerfile
+          tags: smart-lab-booking-backend:local
+          load: true
           push: false
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
 
-      - name: Build frontend Docker image (verify only, no push)
+      - name: Build frontend Docker image (load locally, no push)
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
+          tags: smart-lab-booking-frontend:local
+          load: true
           push: false
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Start Compose stack and run full-stack smoke test (no LLM key / no HF download)
+        timeout-minutes: 5
+        env:
+          RAG_WARMUP_ON_STARTUP: "false"
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 120
+          python3 - <<'PY'
+          import datetime
+          import json
+          import time
+          import urllib.request
+
+          def req(url, method="GET", payload=None, token=None):
+              headers = {}
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              request = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(request, timeout=15) as resp:
+                  return resp.status, resp.read().decode("utf-8")
+
+          # 1. 验证后端 /api/health 真实数据库连通性
+          status, body = req("http://127.0.0.1:8000/api/health")
+          health = json.loads(body)
+          assert status == 200 and health["code"] == 200 and health["data"]["database"] == "connected", health
+          print("[OK] Backend /api/health:", health["data"])
+
+          # 2. 验证 Nginx 前端首页可正常访问（最多等待 30 秒）
+          deadline = time.time() + 30
+          html = ""
+          while time.time() < deadline:
+              try:
+                  status, html = req("http://127.0.0.1:5173/")
+                  if status == 200 and '<div id="app">' in html:
+                      break
+              except Exception:
+                  time.sleep(1)
+          assert '<div id="app">' in html, "Frontend SPA index.html failed to load"
+          print("[OK] Frontend Nginx SPA http://127.0.0.1:5173/ ready")
+
+          # 3. 经 Nginx 反向代理验证演示账号登录（student / 123456）
+          _, login_body = req(
+              "http://127.0.0.1:5173/api/auth/login",
+              method="POST",
+              payload={"username": "student", "password": "123456"},
+          )
+          login_json = json.loads(login_body)
+          assert login_json["code"] == 200 and login_json["data"]["token"], login_json
+          token = login_json["data"]["token"]
+          print("[OK] Demo student login via Nginx proxy succeeded")
+
+          # 4. 查询已自动初始化的开放实验室
+          _, labs_body = req("http://127.0.0.1:5173/api/lab/list?status=1", token=token)
+          labs_json = json.loads(labs_body)
+          items = labs_json["data"]["items"]
+          assert labs_json["code"] == 200 and len(items) >= 3, labs_json
+          lab_id = items[0]["id"]
+          print(f"[OK] Seeded open labs loaded: count={len(items)}, using lab_id={lab_id}")
+
+          # 5. 提交一笔普通预约（选后天避免跨时区边界）-> 验证列表可见 -> 取消预约完成闭环
+          target_day = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
+          _, create_body = req(
+              "http://127.0.0.1:5173/api/reservation",
+              method="POST",
+              payload={
+                  "lab_id": lab_id,
+                  "date": target_day,
+                  "start_time": "09:00",
+                  "end_time": "10:00",
+                  "remark": "CI Compose smoke test",
+              },
+              token=token,
+          )
+          create_json = json.loads(create_body)
+          assert create_json["code"] == 200 and create_json["data"]["status"] == 0, create_json
+          res_id = create_json["data"]["id"]
+          print(f"[OK] Created reservation #{res_id} for {target_day} 09:00-10:00")
+
+          _, list_body = req("http://127.0.0.1:5173/api/reservation/list?only_mine=true", token=token)
+          list_json = json.loads(list_body)
+          assert any(r["id"] == res_id for r in list_json["data"]["items"]), list_json
+          print(f"[OK] Verified reservation #{res_id} in /api/reservation/list")
+
+          _, cancel_body = req(f"http://127.0.0.1:5173/api/reservation/{res_id}/cancel", method="PUT", token=token)
+          cancel_json = json.loads(cancel_body)
+          assert cancel_json["code"] == 200 and cancel_json["data"]["status"] == 3, cancel_json
+          print(f"[OK] Cancelled reservation #{res_id} cleanly")
+          PY
+
+      - name: Dump Compose logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down Compose stack and volumes
+        if: always()
+        run: docker compose down -v --remove-orphans

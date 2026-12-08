@@ -30,6 +30,7 @@ services:
       retries: 20
 
   backend:
+    image: smart-lab-booking-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -50,6 +51,7 @@ services:
       LLM_TIMEOUT: ${LLM_TIMEOUT:-60}
       HF_HOME: /app/data/hf_cache
       EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-small-zh-v1.5}
+      RAG_WARMUP_ON_STARTUP: ${RAG_WARMUP_ON_STARTUP:-true}
       TZ: Asia/Shanghai
     ports:
       - "8000:8000"
@@ -57,17 +59,26 @@ services:
       - backend_uploads:/app/uploads
       - backend_chroma:/app/data/chroma
       - hf_cache:/app/data/hf_cache
+    # 使用镜像内置 Python 探活 /api/health（确认 FastAPI 就绪且 MySQL 连通）
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
     command: >
       sh -c "python init_admin.py && python init_demo_data.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
   frontend:
+    image: smart-lab-booking-frontend:local
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: lab-agent-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "5173:80"
 

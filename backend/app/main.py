@@ -27,7 +27,7 @@ from app.common.exceptions import (
     validation_exception_handler,
 )
 from app.common.response import Response
-from app.config import UPLOAD_DIR, validate_runtime_security
+from app.config import UPLOAD_DIR, settings, validate_runtime_security
 from app.database import Base, engine
 
 # 必须导入所有 ORM 模型，否则 Base.metadata.create_all 无法感知这些表结构！
@@ -59,6 +59,14 @@ def ensure_schema_columns() -> None:
             logger.info("已为存量 users 表自动补充 token_version 列")
 
 
+async def _warmup_rag_background() -> None:
+    """在后台线程中异步预热 RAG 知识库，避免首次拉取模型阻塞 HTTP 监听与 /api/health 就绪。"""
+    try:
+        await asyncio.to_thread(kb_service.warmup)
+    except Exception as exc:
+        logger.warning("RAG 向量知识库后台预热跳过（首次提问时仍会自动尝试加载）：%s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
@@ -66,7 +74,7 @@ async def lifespan(app: FastAPI):
     - 启动阶段：
       0. 生产环境安全配置闸门校验（APP_ENV=prod 时缺强密钥直接拒绝启动）
       1. 自动创建尚不存在的数据库表并补齐存量表新增列（幂等操作）
-      2. 线程池预热 RAG 向量知识库
+      2. 按配置启动后台异步 RAG 知识库预热（不阻塞 HTTP 启动）
       3. 启动过期未审核预约的后台定时扫描协程（每 60 秒扫描一次）
     - 关闭阶段：
       优雅取消后台定时任务，防止 uvicorn 热重载或停机时残留后台协程
@@ -83,11 +91,12 @@ async def lifespan(app: FastAPI):
             exc,
         )
 
-    # 2. 预热 RAG 向量知识库与本地中文嵌入模型（放入线程池，避免阻塞启动事件循环）
-    try:
-        await asyncio.to_thread(kb_service.warmup)
-    except Exception as exc:
-        logger.warning("RAG 向量知识库启动预热跳过（首次提问时仍会自动尝试加载）：%s", exc)
+    # 2. 按配置启动后台异步 RAG 预热，确保传统业务与 /api/health 在无本地模型缓存时也能秒级就绪
+    rag_warmup_task: asyncio.Task | None = None
+    if settings.RAG_WARMUP_ON_STARTUP:
+        rag_warmup_task = asyncio.create_task(_warmup_rag_background())
+    else:
+        logger.info("已禁用启动期 RAG 预热（RAG_WARMUP_ON_STARTUP=false），将在首次知识库检索时按需加载")
 
     # 3. 拉起后台定时扫描任务（第 19 章）
     expire_task = asyncio.create_task(run_expire_scan(interval_seconds=60))
@@ -96,12 +105,15 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        # 应用关闭时先发出取消信号，再等待协程清理完毕
-        expire_task.cancel()
-        try:
-            await expire_task
-        except asyncio.CancelledError:
-            pass
+        # 应用关闭时先发出取消信号，再等待后台协程清理完毕
+        for task in (rag_warmup_task, expire_task):
+            if task is None or task.done():
+                continue
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
