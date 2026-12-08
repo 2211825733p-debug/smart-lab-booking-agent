@@ -158,8 +158,12 @@ const formatDateTime = (val) => {
  * 加载实验室下拉选项，供管理员按实验室筛选预约
  */
 const loadLabOptions = async () => {
-  const res = await getLabPageListApi({ page: 1, page_size: 100 })
-  labOptions.value = res.data.list || []
+  try {
+    const res = await getLabPageListApi({ page: 1, page_size: 100 })
+    labOptions.value = res.data.list || []
+  } catch {
+    // Axios 拦截器已统一提示
+  }
 }
 
 /**
@@ -181,6 +185,8 @@ const loadList = async () => {
     const res = await getReservationListApi(params)
     tableData.value = res.data.list || []
     total.value = res.data.total || 0
+  } catch {
+    // Axios 拦截器已统一提示
   } finally {
     loading.value = false
   }

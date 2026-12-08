@@ -52,6 +52,12 @@ TOOL_LABELS: dict[str, str] = {
     "prepare_cancel_reservation": "生成取消确认单",
 }
 
+# 允许派发前端交互式确认卡片（action_confirm）的写工具白名单，防止只读工具结果被恶意诱导伪造确认单
+WRITE_PROPOSAL_TOOLS: set[str] = {
+    "prepare_lab_reservation",
+    "prepare_cancel_reservation",
+}
+
 SYSTEM_PROMPT = """你是「智能实验室预约系统」的专属智能预约 Agent，回答风格简洁、准确、友好，善用清晰的 Markdown 排版。
 
 ## 你拥有的工具能力
@@ -265,10 +271,11 @@ async def stream_agent(
                     "label": TOOL_LABELS.get(name, name),
                     "preview": _tool_output_preview(output),
                 }
-                # 如果该工具生成了服务端待确认草案，额外推送一条 action_confirm 事件供前端画确认卡片！
-                confirm_ticket = _extract_confirm_ticket(output)
-                if confirm_ticket:
-                    yield {"type": "action_confirm", **confirm_ticket}
+                # 仅对写草案工具白名单提取并推送 action_confirm 卡片事件
+                if name in WRITE_PROPOSAL_TOOLS:
+                    confirm_ticket = _extract_confirm_ticket(output)
+                    if confirm_ticket:
+                        yield {"type": "action_confirm", **confirm_ticket}
 
             elif kind == "on_chat_model_stream":
                 meta = event.get("metadata") or {}
@@ -379,9 +386,10 @@ def run_agent(current_user: User, data: ChatRequest) -> ChatResponse:
         if isinstance(msg, ToolMessage):
             if msg.name:
                 used_tools.append(msg.name)
-            ticket = _extract_confirm_ticket(msg)
-            if ticket:
-                pending_actions.append(ticket)
+            if msg.name in WRITE_PROPOSAL_TOOLS:
+                ticket = _extract_confirm_ticket(msg)
+                if ticket:
+                    pending_actions.append(ticket)
 
     if used_tools:
         logger.info("LangGraph Agent 本轮依次执行工具：%s", used_tools)

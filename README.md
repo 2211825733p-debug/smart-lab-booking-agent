@@ -20,7 +20,7 @@ cd D:\projects\my-lab-agent\backend
 ```
 - 后端根地址：http://127.0.0.1:8000/
 - **Swagger 交互式接口文档**：http://127.0.0.1:8000/docs
-- **一键运行自动化回归测试（9 项全栈测试）**：
+- **一键运行自动化回归测试（11 项全栈测试）**：
   ```powershell
   cd D:\projects\my-lab-agent\backend
   .\.venv\Scripts\pytest.exe -v
@@ -125,7 +125,6 @@ D:\projects\my-lab-agent\
 | └ `services/lab_service.py` | 实验室业务 | 实验室分页搜索、状态筛选、名称查重（更新排除自身）与外键删除保护 |
 | └ `services/equipment_service.py` | 设备业务 | 设备分页筛选、`joinedload(Equipment.lab)` 消灭 N+1 查询与同实验室重名校验 |
 | └ `services/reservation_service.py` | 预约核心业务（第 18–19 章🔥） | 7 重校验 + `labs` 父行悲观锁 + 半开区间交叉冲突 + 三表 `joinedload` 查询 + IDOR 防越权取消 + 审核状态机 + `asyncio.to_thread` 过期定时扫描 |
-| └ `services/ai_service.py` | AI 对话 + Tool Calling（第 20/22/23 章🔧） | OpenAI 兼容客户端、20 条滑动窗口、RAG 自动检索注入、以及 `list_open_labs` / `list_lab_equipments` 多轮查库循环（含防死循环与脏参数容错） |
 | └ `services/kb_service.py` | RAG 向量知识库（第 22 章📚） | 基于 `ChromaDB`（cosine 空间）+ 本地 `BAAI/bge-small-zh-v1.5`（D 盘 `D:\cache\hf` 离线优先），支持 MD5 增量同步、阈值防噪声与 `lifespan` 预热 |
 | └ `services/agent_tools.py` | Agent 闭包工具工厂（审计加固🛡️） | 仅捕获标量 `user_id`（零暴露参数 + 每工具独立短 `SessionLocal()` 防并行竞态），写工具改为生成服务端待确认草案 |
 | └ `services/action_confirm_service.py` | 服务端二次确认闸门（审计加固🔐） | 绑定 `user_id`、5 分钟 TTL 与一次性 Nonce 原子消费，彻底堵死大模型 Prompt 注入绕过确认直接写库 |

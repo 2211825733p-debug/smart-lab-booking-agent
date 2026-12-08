@@ -14,9 +14,11 @@ LangGraph 智能预约 Agent 工具工厂（Agent Tools · 生产级并发与安
 
 from datetime import datetime
 import json
+import logging
 
 from langchain_core.tools import tool
 from pydantic import ValidationError
+from sqlalchemy import or_
 
 from app.common.exceptions import BusinessException
 from app.database import SessionLocal
@@ -32,6 +34,8 @@ from app.services import (
     lab_service,
     reservation_service,
 )
+
+logger = logging.getLogger("uvicorn.error")
 
 RESERVATION_STATUS_MAP = {
     0: "待审核",
@@ -77,8 +81,9 @@ def build_tools(user_id: int) -> list:
         try:
             content = kb_service.search(query=query)
             return content or "知识库中未检索到与该问题直接相关的规章资料"
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": f"知识库检索失败：{exc}"}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 search_lab_docs 执行异常")
+            return json.dumps({"ok": False, "error": "知识库检索暂时不可用，请稍后重试"}, ensure_ascii=False)
 
     @tool
     def list_open_labs(keywords: str = "") -> str:
@@ -102,8 +107,9 @@ def build_tools(user_id: int) -> list:
                     for item in page.list
                 ]
                 return json.dumps({"total": page.total, "labs": rows}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 list_open_labs 执行异常")
+            return json.dumps({"ok": False, "error": "查询开放实验室失败，请稍后重试"}, ensure_ascii=False)
 
     @tool
     def list_lab_equipments(lab_id: int, keywords: str = "") -> str:
@@ -128,8 +134,9 @@ def build_tools(user_id: int) -> list:
                     for item in page.list
                 ]
                 return json.dumps({"total": page.total, "equipments": rows}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 list_lab_equipments 执行异常")
+            return json.dumps({"ok": False, "error": "查询实验室设备失败，请稍后重试"}, ensure_ascii=False)
 
     @tool
     def list_my_reservations(status: int | None = None) -> str:
@@ -168,8 +175,9 @@ def build_tools(user_id: int) -> list:
                 return json.dumps({"total": page.total, "reservations": rows}, ensure_ascii=False)
         except BusinessException as exc:
             return json.dumps({"ok": False, "error": exc.message}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 list_my_reservations 执行异常")
+            return json.dumps({"ok": False, "error": "查询我的预约记录失败，请稍后重试"}, ensure_ascii=False)
 
     @tool
     def prepare_lab_reservation(
@@ -248,6 +256,34 @@ def build_tools(user_id: int) -> list:
                         )
                     equipment_name = eq.name
 
+                # 2.5 只读时段冲突预检（避免给已占用时段弹出注定失败的确认卡片；最终落库仍走悲观锁二次严检）
+                conflict_q = tool_db.query(Reservation).filter(
+                    Reservation.lab_id == req_data.lab_id,
+                    Reservation.date == req_data.date,
+                    Reservation.status.in_([0, 1]),
+                    Reservation.start_time < req_data.end_time,
+                    Reservation.end_time > req_data.start_time,
+                )
+                if req_data.equipment_id is not None:
+                    conflict_q = conflict_q.filter(
+                        or_(
+                            Reservation.equipment_id == req_data.equipment_id,
+                            Reservation.equipment_id.is_(None),
+                        )
+                    )
+                conflict_rec = conflict_q.first()
+                if conflict_rec:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": (
+                                f"该时段与已有预约（{req_data.date} "
+                                f"{conflict_rec.start_time}~{conflict_rec.end_time}）冲突，请更换其他时段"
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+
                 # 3. 写入服务端待确认草案表（生成一次性 Nonce，有效期 5 分钟）
                 ticket = action_confirm_service.create_pending_action(
                     user_id=user_id,
@@ -284,8 +320,9 @@ def build_tools(user_id: int) -> list:
             )
         except BusinessException as exc:
             return json.dumps({"ok": False, "error": exc.message}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": f"生成预约草案失败：{exc}"}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 prepare_lab_reservation 执行异常")
+            return json.dumps({"ok": False, "error": "生成预约确认单失败，请稍后重试"}, ensure_ascii=False)
 
     @tool
     def prepare_cancel_reservation(reservation_id: int) -> str:
@@ -336,8 +373,9 @@ def build_tools(user_id: int) -> list:
             )
         except BusinessException as exc:
             return json.dumps({"ok": False, "error": exc.message}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": f"生成取消草案失败：{exc}"}, ensure_ascii=False)
+        except Exception:
+            logger.exception("Agent 工具 prepare_cancel_reservation 执行异常")
+            return json.dumps({"ok": False, "error": "生成取消确认单失败，请稍后重试"}, ensure_ascii=False)
 
     return [
         get_today,

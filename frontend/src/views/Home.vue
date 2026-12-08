@@ -299,6 +299,8 @@ const loadStats = async () => {
     if (res.data) {
       Object.assign(stats, res.data)
     }
+  } catch {
+    // Axios 拦截器已统一提示
   } finally {
     loading.value = false
   }

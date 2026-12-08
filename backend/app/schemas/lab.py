@@ -2,9 +2,26 @@
 实验室模块的 Pydantic 数据结构（Schema · 第 15 章）
 """
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _validate_hhmm(value: str | None) -> str | None:
+    """校验时间字段严格为 24 小时制 HH:MM（如 08:30），防止存入 '8:00' 破坏字符串字典序比较。"""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) != 5 or cleaned[2] != ":":
+        raise ValueError("时间格式必须为 HH:MM（例如 08:00）")
+    try:
+        datetime.strptime(cleaned, "%H:%M")
+    except ValueError as exc:
+        raise ValueError("时间格式无效，应为 00:00 到 23:59 之间的 HH:MM") from exc
+    return cleaned
 
 
 class LabResponse(BaseModel):
@@ -43,6 +60,11 @@ class LabCreateRequest(BaseModel):
             raise ValueError("实验室名称不能为空")
         return cleaned
 
+    @field_validator("open_time", "close_time")
+    @classmethod
+    def validate_times(cls, value: str | None) -> str | None:
+        return _validate_hhmm(value)
+
 
 class LabUpdateRequest(BaseModel):
     """管理员更新实验室请求体（所有字段可选，支持部分更新）。"""
@@ -65,3 +87,8 @@ class LabUpdateRequest(BaseModel):
                 raise ValueError("实验室名称不能为空")
             return cleaned
         return value
+
+    @field_validator("open_time", "close_time")
+    @classmethod
+    def validate_times(cls, value: str | None) -> str | None:
+        return _validate_hhmm(value)

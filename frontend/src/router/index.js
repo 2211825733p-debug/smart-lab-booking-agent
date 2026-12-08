@@ -3,7 +3,7 @@
  * 第 08 章升级：新增 router.beforeEach 路由守卫（门口保安），拦截未登录访问后台页面！
  */
 import { createRouter, createWebHistory } from 'vue-router'
-import { getToken } from '@/utils/auth'
+import { getToken, getUserInfo } from '@/utils/auth'
 
 const router = createRouter({
   // 使用 HTML5 History 模式，网址更干净（如 /manager/home，不带 # 号）
@@ -18,14 +18,24 @@ const router = createRouter({
       component: () => import('@/layouts/Layout.vue'),
       children: [
         { path: 'home', name: 'Home', component: () => import('@/views/Home.vue') },
-        { path: 'lab', name: 'Lab', component: () => import('@/views/Lab.vue') },
+        {
+          path: 'lab',
+          name: 'Lab',
+          meta: { requiresAdmin: true },
+          component: () => import('@/views/Lab.vue')
+        },
         { path: 'lablist', name: 'LabList', component: () => import('@/views/LabList.vue') },
         {
           path: 'lab-equipment',
           name: 'LabEquipment',
           component: () => import('@/views/LabEquipment.vue')
         },
-        { path: 'equipment', name: 'Equipment', component: () => import('@/views/Equipment.vue') },
+        {
+          path: 'equipment',
+          name: 'Equipment',
+          meta: { requiresAdmin: true },
+          component: () => import('@/views/Equipment.vue')
+        },
         {
           path: 'my-reservation',
           name: 'MyReservation',
@@ -34,9 +44,15 @@ const router = createRouter({
         {
           path: 'reservation-audit',
           name: 'AuditReservation',
+          meta: { requiresAdmin: true },
           component: () => import('@/views/AuditReservation.vue')
         },
-        { path: 'user', name: 'User', component: () => import('@/views/User.vue') },
+        {
+          path: 'user',
+          name: 'User',
+          meta: { requiresAdmin: true },
+          component: () => import('@/views/User.vue')
+        },
         { path: 'ai-chat', name: 'AIChat', component: () => import('@/views/AIChat.vue') },
         { path: 'profile', name: 'Profile', component: () => import('@/views/Profile.vue') },
         { path: 'password', name: 'Password', component: () => import('@/views/Password.vue') }
@@ -44,7 +60,9 @@ const router = createRouter({
     },
     // 登录页与注册页：白名单公开页面，不套用后台主框架
     { path: '/login', name: 'Login', component: () => import('@/views/Login.vue') },
-    { path: '/register', name: 'Register', component: () => import('@/views/Register.vue') }
+    { path: '/register', name: 'Register', component: () => import('@/views/Register.vue') },
+    // 404 兜底路由：任何未知路径统一重定向回首页（未登录时再由守卫送去 /login）
+    { path: '/:pathMatch(.*)*', redirect: '/manager/home' }
   ]
 })
 
@@ -67,7 +85,19 @@ router.beforeEach((to) => {
   }
 
   // 2. 访问其他后台页面：有 Token 才放行，没 Token 一律踢回登录页！
-  return token ? true : '/login'
+  if (!token) {
+    return '/login'
+  }
+
+  // 3. 管理员专属路由前置拦截（避免学生直输 /manager/user 先挂载再弹 403；真正权限仍由后端兜底）
+  if (to.meta?.requiresAdmin) {
+    const user = getUserInfo()
+    if (user?.role !== 'admin') {
+      return '/manager/home'
+    }
+  }
+
+  return true
 })
 
 export default router

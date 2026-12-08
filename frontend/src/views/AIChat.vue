@@ -147,17 +147,21 @@
                     :type="
                       action.status === 'confirmed'
                         ? 'success'
-                        : action.status === 'rejected'
-                          ? 'info'
-                          : 'warning'
+                        : action.status === 'failed'
+                          ? 'danger'
+                          : action.status === 'rejected'
+                            ? 'info'
+                            : 'warning'
                     "
                   >
                     {{
                       action.status === 'confirmed'
                         ? '已确认执行'
-                        : action.status === 'rejected'
-                          ? '已取消'
-                          : '待你确认'
+                        : action.status === 'failed'
+                          ? '执行失败'
+                          : action.status === 'rejected'
+                            ? '已取消'
+                            : '待你确认'
                     }}
                   </el-tag>
                 </div>
@@ -203,9 +207,9 @@
               </div>
             </div>
 
-            <!-- 刚连接还没吐出第一个字且也没调工具时的轻提示 -->
+            <!-- 刚连接还没吐出第一个字且也没调工具时的轻提示（独立 v-if，不挂在 pendingActions 下！） -->
             <div
-              v-else-if="msg.streaming && !msg.steps?.length && !msg.statusText"
+              v-if="msg.streaming && !msg.content && !msg.steps?.length && !msg.statusText"
               class="typing-placeholder"
             >
               <el-icon class="is-loading"><Loading /></el-icon>
@@ -320,13 +324,15 @@ const sendMessage = async (presetText) => {
   const text = (typeof presetText === 'string' ? presetText : inputText.value).trim()
   if (!text) return
 
-  // 1. 先组装发往后端的干净多轮上下文（剔除纯错误气泡与空内容气泡）
+  // 1. 先组装发往后端的干净多轮上下文：剔除错误/空消息，并裁剪到最近 19 条 + 当前提问 <= 20 条，
+  //    与后端滑动窗口对齐，彻底避免聊超 25 轮触发 ChatRequest max_length=50 的 422 报错！
   const historyPayload = messages.value
     .filter((m) => !m.isError && m.content?.trim() && (m.role === 'user' || m.role === 'assistant'))
     .map((m) => ({
       role: m.role,
       content: m.content
     }))
+    .slice(-19)
   historyPayload.push({ role: 'user', content: text })
 
   // 2. 立即把用户气泡与一个空的流式助手占位气泡渲染进列表
@@ -456,7 +462,9 @@ const handleConfirmAction = async (action) => {
     action.resultMessage = `✅ ${res.message || res.data?.message || '操作已执行成功'}`
     ElMessage.success(res.message || '操作已确认执行')
   } catch (err) {
-    action.resultMessage = `❌ ${err?.message || '确认执行失败，请重试或让 AI 重新生成'}`
+    // 一次性 Nonce 在后端已被消费或失效，置为 failed 禁用按钮，提示用户让 AI 重新生成
+    action.status = 'failed'
+    action.resultMessage = `❌ ${err?.message || '确认执行失败，请让 AI 重新生成确认单'}`
   } finally {
     action.submitting = false
   }
@@ -473,6 +481,9 @@ const handleRejectAction = async (action) => {
     action.status = 'rejected'
     action.resultMessage = '已放弃该操作，数据库未做任何修改。'
     ElMessage.info('已取消该操作草案')
+  } catch (err) {
+    // 即使网络抖动也捕获异常，防止控制台产生未处理的 Promise Rejection
+    console.error('取消草案失败：', err)
   } finally {
     action.submitting = false
   }

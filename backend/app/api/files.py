@@ -8,6 +8,7 @@
 4. 时间戳 + UUID 重命名，同时用 os.path.basename 剥离路径前缀，彻底杜绝 ../../ 路径穿越攻击
 """
 
+import asyncio
 import os
 from pathlib import Path
 import time
@@ -19,7 +20,6 @@ from app.common.exceptions import BusinessException
 from app.common.response import Response
 from app.config import (
     ALLOWED_EXTENSIONS,
-    ALLOWED_IMAGE_CONTENT_TYPES,
     MAX_FILE_SIZE,
     UPLOAD_DIR,
 )
@@ -31,6 +31,15 @@ router = APIRouter(prefix="/files", tags=["文件管理"])
 
 # 每次从上传流读取 64KB 写入磁盘，既省内存又高效
 CHUNK_SIZE = 64 * 1024
+
+# 扩展名与 MIME 类型严格一一配对表（防止 .jpg 配 image/png 等跨类型混搭）
+EXT_TO_MIME: dict[str, str] = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 def _matches_image_magic(ext: str, header: bytes) -> bool:
@@ -75,9 +84,10 @@ async def upload_file(
             code=400,
         )
     content_type = (file.content_type or "").strip().lower()
-    if not content_type or content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+    expected_mime = EXT_TO_MIME.get(ext)
+    if not content_type or content_type != expected_mime:
         raise BusinessException(
-            message=f"文件内容类型（{content_type or '空'}）不是合法图片格式",
+            message=f"文件内容类型（{content_type or '空'}）与扩展名 {ext} 不匹配",
             code=400,
         )
 
@@ -85,29 +95,45 @@ async def upload_file(
     disk_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}{ext}"
     save_path = UPLOAD_DIR / disk_name
 
-    # 3. 流式分块读取：首块先校验真实图片文件头魔数，再边写边统计真实字节数
+    # 3. 流式分块读取：先累积至少 16 字节（或至 EOF）再校验文件头魔数，并用 to_thread 避免同步写盘阻塞事件循环
     total_size = 0
     header_checked = False
+    head_buf = bytearray()
     try:
         with open(save_path, "wb") as f:
             while True:
                 chunk = await file.read(CHUNK_SIZE)
                 if not chunk:
                     break
-                if not header_checked:
-                    header_checked = True
-                    if not _matches_image_magic(ext, chunk[:16]):
-                        raise BusinessException(
-                            message="文件内容与图片格式不符（疑似伪造扩展名），拒绝上传",
-                            code=400,
-                        )
                 total_size += len(chunk)
                 if total_size > MAX_FILE_SIZE:
                     raise BusinessException(
                         message=f"文件过大，不能超过 {MAX_FILE_SIZE // 1024 // 1024}MB",
                         code=400,
                     )
-                f.write(chunk)
+                if not header_checked:
+                    head_buf.extend(chunk)
+                    if len(head_buf) >= 16:
+                        if not _matches_image_magic(ext, bytes(head_buf[:16])):
+                            raise BusinessException(
+                                message="文件内容与图片格式不符（疑似伪造扩展名），拒绝上传",
+                                code=400,
+                            )
+                        await asyncio.to_thread(f.write, bytes(head_buf))
+                        head_buf.clear()
+                        header_checked = True
+                else:
+                    await asyncio.to_thread(f.write, chunk)
+
+            # 文件总大小在 1~15 字节之间时，在循环结束后补做魔数校验并落盘
+            if not header_checked and head_buf:
+                if not _matches_image_magic(ext, bytes(head_buf)):
+                    raise BusinessException(
+                        message="文件内容与图片格式不符（疑似伪造扩展名），拒绝上传",
+                        code=400,
+                    )
+                await asyncio.to_thread(f.write, bytes(head_buf))
+                head_buf.clear()
     except Exception:
         # 无论超限还是写入中途异常，都立刻删掉残留的半截文件，保持磁盘干净
         if save_path.exists():

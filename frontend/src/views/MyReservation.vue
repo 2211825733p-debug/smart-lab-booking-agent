@@ -171,6 +171,8 @@ const loadList = async () => {
     const res = await getReservationListApi(params)
     tableData.value = res.data.list || []
     total.value = res.data.total || 0
+  } catch {
+    // Axios 拦截器已统一弹窗提示，这里静默吞掉避免未捕获 Promise 告警
   } finally {
     loading.value = false
   }

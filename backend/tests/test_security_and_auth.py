@@ -169,6 +169,16 @@ def test_public_upload_only_allows_images():
     spoof_json = json.loads(spoof_raw)
     assert spoof_json["code"] == 400 and "伪造" in spoof_json["message"], spoof_json
 
+    # 2.5 后缀与 MIME 交叉错配（.jpg 配 image/png）-> 严格配对校验必须 400 拦截！
+    _, _, mismatch_raw = asgi_raw_request(
+        "POST",
+        "/api/files/upload",
+        body_bytes=build_multipart("cross.jpg", "image/png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16),
+        content_type=f"multipart/form-data; boundary={boundary}",
+        token=token,
+    )
+    assert json.loads(mismatch_raw)["code"] == 400, mismatch_raw
+
     # 3. 合法 PNG（真实 PNG 文件头魔数）上传成功并清理磁盘测试文件
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
     _, _, png_raw = asgi_raw_request(
@@ -185,3 +195,10 @@ def test_public_upload_only_allows_images():
         assert saved_file.exists()
     finally:
         saved_file.unlink(missing_ok=True)
+
+
+def test_health_endpoint_checks_real_database():
+    """验证 /api/health 执行真实 MySQL SELECT 1 探活并返回 database=connected。"""
+    st, _, body = asgi_request("GET", "/api/health")
+    assert st == 200 and body["code"] == 200
+    assert body["data"]["database"] == "connected"

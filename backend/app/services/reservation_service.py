@@ -310,7 +310,7 @@ def audit_reservation(
             code=400,
         )
 
-    # 如果管理员点击「通过」，顺手检查该预约是否已过期（定时任务可能还没扫到）
+    # 如果管理员点击「通过」，顺手检查该预约是否已过期及目标实验室/设备是否仍可用
     if status == 1:
         now = datetime.now()
         today = now.strftime("%Y-%m-%d")
@@ -318,6 +318,16 @@ def audit_reservation(
         if item.date < today or (item.date == today and item.end_time <= now_time):
             raise BusinessException(
                 message="该预约时段已过期，无法审核通过（请选择拒绝或等待系统自动取消）",
+                code=400,
+            )
+        if not item.lab or item.lab.status != 1:
+            raise BusinessException(
+                message="目标实验室当前已关闭，无法审核通过",
+                code=400,
+            )
+        if item.equipment_id is not None and (not item.equipment or item.equipment.status != 1):
+            raise BusinessException(
+                message="目标设备当前正在维修中，无法审核通过",
                 code=400,
             )
 
