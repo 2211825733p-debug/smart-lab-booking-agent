@@ -11,61 +11,42 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI.
+> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker image verification).
 
-[效果截图](#-真实运行截图) · [快速启动](#-快速启动docker--本地开发) · [架构与工程亮点](#-系统架构与关键工程实现) · [自动化测试与 CI](#-自动化测试与-ci) · [学习与面试资料](#-随仓开源的学习与面试资料)
+[流程演示](#-真实-ai-预约完整流程演示约-30-秒) · [核心功能](#-核心功能与用户流程) · [快速启动](#-快速启动) · [界面截图](#-更多真实界面截图) · [测试与 CI](#-自动化测试与-ci) · [系统架构](#-系统架构与关键工程实现) · [学习资料](#-随仓开源的学习与面试资料)
 
 </div>
 
 ---
 
-## 📸 真实运行截图
+## 🎬 真实 AI 预约完整流程演示（约 30 秒）
 
-### 首页聚合数据看板（管理员 / 学生双视角）
-![首页聚合看板](docs/screenshots/home-dashboard.png)
+> 录制自本地真实运行界面（演示账号 `student`）：自然语言查询开放实验室与设备 → 发起预约请求 → LangGraph 调用 `prepare_lab_reservation` 生成服务端待确认卡片（不直写库）→ 用户显式点击「确认执行」完成提交 → 跳转「我的预约」验证落库与「待审核」状态。
 
-<table>
-  <tr>
-    <td align="center">
-      <img src="docs/screenshots/ai-agent-chat.png" alt="AI 智能助手" />
-      <br />
-      <sub><b>AI 智能助手（LangGraph Agent · SSE 流式过程可见）</b></sub>
-    </td>
-    <td align="center">
-      <img src="docs/screenshots/lab-reserve-dialog.png" alt="学生预约弹窗" />
-      <br />
-      <sub><b>学生端实验室浏览与复用预约弹窗</b></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <img src="docs/screenshots/reservation-audit.png" alt="管理员预约审核管理" width="76%" />
-      <br />
-      <sub><b>管理员全站预约审核管理（按实验室 / 状态筛选 + 单向状态机）</b></sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/ai-booking-demo.gif" alt="AI 预约完整流程演示" width="88%" />
+</p>
 
 ---
 
-## ✨ 你能用它做什么？
+## ✨ 核心功能与用户流程
 
-- **学生端**：浏览开放中的实验室与设备 → 提交整间实验室或单台设备预约 → 在「我的预约」查看状态或取消待审核预约 → 在「AI 智能助手」用自然语言查规章、查实时空闲实验室/设备、发起预约或取消预约草案。
-- **管理员端**：查看全站聚合统计看板 → 管理用户（含一键重置密码与防自锁保护）、实验室与设备 → 在「预约审核管理」集中通过或拒绝待审核预约 → 超过结束时间仍未审核的预约由后台定时任务自动释放。
-- **AI 智能体闭环**：结合本地中文规章知识库（RAG）与实时数据库工具（LangGraph），流式展示每一步思考与工具调用；涉及提交/取消预约的写操作**只生成服务端待确认卡片**，经用户亲自点击「确认执行」后才写入 MySQL。
+- **学生端**：浏览开放中的实验室与设备 → 提交整间实验室或单台设备预约（自动检测时间段冲突与整室/设备互斥）→ 在「我的预约」跟踪状态或取消待审核预约 → 在「AI 智能助手」用自然语言查规章、查实时空闲资源、发起预约或取消草案。
+- **管理员端**：查看全站聚合统计看板 → 管理用户（含密码重置与防自锁保护）、实验室与设备 → 在「预约审核管理」集中通过或拒绝待审核预约 → 超过结束时间仍未审核的预约由后台定时任务自动过期释放。
+- **AI 智能体安全闭环**：结合本地中文规章知识库（ChromaDB + `BAAI/bge-small-zh-v1.5`）与实时数据库工具（LangGraph），通过 SSE 流式呈现思考与工具调用过程；涉及提交或取消预约的写操作**只生成 5 分钟有效的服务端一次性确认卡片**，经用户亲自点击「确认执行」后才写入 MySQL。
 
 ---
 
-## 🚀 快速启动（Docker / 本地开发）
+## 🚀 快速启动
 
-> **大模型 API Key 说明（必读）：**
+> **大模型 API Key 与模型下载说明（必读）：**
 > - **不填写 `LLM_API_KEY` 也能正常使用**：登录注册、个人中心、用户/实验室/设备管理、预约提交与冲突检测、取消/审核、首页看板等**全部传统业务功能均不依赖大模型 Key**。
 > - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
-> - **首次 RAG 向量模型下载**：首次启动或首次调用知识库检索时，会下载 `BAAI/bge-small-zh-v1.5`（约 95 MB，受网络影响约 1–3 分钟），之后会缓存在 `HF_HOME` 目录中离线复用。
+> - **首次 RAG 向量模型下载**：首次调用知识库检索或预热时，需要联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB），之后缓存在 `HF_HOME` 目录中离线复用。
 
 ### 方式一：Docker Compose 一键启动（推荐）
 
-无需本地安装 Python、Node 或 MySQL，一条命令拉起全套服务（自动建库并写入演示账号与示例实验室/设备）：
+无需本地安装 Python、Node 或 MySQL，一条命令拉起 MySQL 8.0 + FastAPI + Vue/Nginx（首次启动自动建库并写入演示账号与示例实验室/设备）：
 
 ```bash
 # 1. 克隆仓库
@@ -76,7 +57,7 @@ cd smart-lab-booking-agent
 # Linux/macOS: export LLM_API_KEY="sk-your-key"
 # Windows PS : $env:LLM_API_KEY="sk-your-key"
 
-# 3. 构建并启动 MySQL 8.0 + FastAPI + Vue/Nginx（首次构建约需 2–4 分钟）
+# 3. 构建并启动服务（后端 Dockerfile 默认安装纯 CPU 版 PyTorch；首次构建需联网拉取基础镜像与依赖）
 docker compose up -d --build
 ```
 
@@ -109,15 +90,49 @@ npm install
 npm run dev
 ```
 
-**默认本地演示账号（由 `init_admin.py` 生成，仅供本地开发体验，请勿用于线上环境）：**
+**默认本地演示账号（由 `init_admin.py` 生成，仅供本地体验，请勿用于线上环境）：**
 - 管理员：`admin` / `admin123`
 - 学生：`student` / `123456`
 
 ---
 
+## 📸 更多真实界面截图
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/home-dashboard.png" alt="首页聚合看板" />
+      <br />
+      <sub><b>首页聚合数据看板（管理员 / 学生双视角）</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ai-agent-chat.png" alt="AI 智能助手" />
+      <br />
+      <sub><b>AI 智能助手（LangGraph Agent · SSE 流式过程可见）</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/lab-reserve-dialog.png" alt="学生预约弹窗" />
+      <br />
+      <sub><b>学生端实验室浏览与复用预约弹窗</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/reservation-audit.png" alt="管理员预约审核管理" />
+      <br />
+      <sub><b>管理员全站预约审核管理（筛选 + 单向状态机）</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🧪 自动化测试与 CI
 
-本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)：每次推送到 `main` 或发起 PR 时，云端都会自动拉起 **MySQL 8.0 容器** 运行核心后端回归测试并执行前端生产构建（见顶部实时 CI 徽章）。
+本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)，每次推送到 `main` 或发起 PR 时自动并行执行 3 个检查（见顶部实时 CI 徽章）：
+1. **Backend pytest (MySQL 8.0)**：拉起 MySQL 8.0 容器，初始化演示数据并运行 10 项核心后端测试（`pytest -v -m "not rag"`）；
+2. **Frontend Vite Build**：在 Node.js 22 下执行 `npm ci && npm run build`；
+3. **Docker Compose & Image Build**：校验 `docker compose config --quiet`，并使用 Buildx 验证 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像可正常构建（`push: false`，不推送镜像仓库）。
 
 本地复现命令：
 
@@ -167,7 +182,7 @@ sequenceDiagram
     participant C as 确认闸门 (action_confirm_service)
     participant DB as MySQL (reservation_service)
 
-    U->>S: POST /api/ai/chat/stream ("帮我约明天 9-10 点物理实验室")
+    U->>S: POST /api/ai/chat/stream ("帮我约明天 9-11 点化学实验室")
     S->>G: astream_events(v2)
     G-->>S: tool_start / tool_end (get_today -> list_open_labs)
     G->>C: prepare_lab_reservation (校验 + 生成 5 分钟一次性 Nonce，不写库)
@@ -201,14 +216,14 @@ sequenceDiagram
 
 ```text
 smart-lab-booking-agent/
-├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL 8.0 + pytest + Vite build）
+├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Docker 校验与镜像构建）
 ├── docker-compose.yml           # MySQL + FastAPI + Vue/Nginx 一键编排
 ├── backend/
 │   ├── app/                     # FastAPI 分层源码（api / schemas / services / models / dependencies / common / utils）
 │   ├── data/kb/                 # RAG 实验室规章制度 Markdown（预约规则 / 安全规范 / 开放时间 / 设备使用）
 │   └── tests/                   # 11 项 pytest 回归测试套件
 ├── frontend/                    # Vue 3 + Element Plus + Vite 8（含 SSE 流式解析、DOMPurify、分包构建与 Nginx 配置）
-├── docs/screenshots/            # 真实界面截图
+├── docs/screenshots/            # 真实界面截图与 30 秒 AI 预约流程动图
 └── notes/                       # 随仓开源学习与面试资料
 ```
 
