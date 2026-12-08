@@ -170,7 +170,7 @@ jobs:
           # 4. 查询已自动初始化的开放实验室
           _, labs_body = req("http://127.0.0.1:5173/api/lab/list?status=1", token=token)
           labs_json = json.loads(labs_body)
-          items = labs_json["data"]["items"]
+          items = labs_json["data"]["list"]
           assert labs_json["code"] == 200 and len(items) >= 3, labs_json
           lab_id = items[0]["id"]
           print(f"[OK] Seeded open labs loaded: count={len(items)}, using lab_id={lab_id}")
@@ -196,7 +196,7 @@ jobs:
 
           _, list_body = req("http://127.0.0.1:5173/api/reservation/list?only_mine=true", token=token)
           list_json = json.loads(list_body)
-          assert any(r["id"] == res_id for r in list_json["data"]["items"]), list_json
+          assert any(r["id"] == res_id for r in list_json["data"]["list"]), list_json
           print(f"[OK] Verified reservation #{res_id} in /api/reservation/list")
 
           _, cancel_body = req(f"http://127.0.0.1:5173/api/reservation/{res_id}/cancel", method="PUT", token=token)
