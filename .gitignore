@@ -16,3 +16,12 @@ frontend/dist/
 # 系统临时文件
 .DS_Store
 Thumbs.db
+
+# 本地个人审计草稿与评审打包文件（保留在本机 D 盘，不推送到公开 GitHub 仓库）
+notes/01-搭建项目环境创建前端Vue工程-定制版.md
+notes/项目代码全景评审包-供AI深度评估.md
+notes/代码审计发现.md
+notes/代码审计整改报告-供GPT复审.md
+notes/代码审计二轮复审.md
+notes/代码质量深度评审与改进建议.md
+notes/项目全景代码质量深度评审.md
