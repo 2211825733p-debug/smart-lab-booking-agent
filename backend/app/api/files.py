@@ -17,7 +17,12 @@ from fastapi import APIRouter, Depends, File, UploadFile
 
 from app.common.exceptions import BusinessException
 from app.common.response import Response
-from app.config import ALLOWED_EXTENSIONS, MAX_FILE_SIZE, UPLOAD_DIR
+from app.config import (
+    ALLOWED_EXTENSIONS,
+    ALLOWED_IMAGE_CONTENT_TYPES,
+    MAX_FILE_SIZE,
+    UPLOAD_DIR,
+)
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.schemas.files import FileUploadResponse
@@ -41,11 +46,20 @@ async def upload_file(
     if not file.filename:
         raise BusinessException(message="上传文件名不能为空", code=400)
 
-    # 1. 只取纯文件名（剥掉可能夹带的目录路径如 ../../evil.jpg），再提取小写后缀
+    # 1. 只取纯文件名（剥掉可能夹带的目录路径如 ../../evil.jpg），再提取小写后缀 + MIME 双重校验
     original_name = os.path.basename(file.filename)
     ext = Path(original_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise BusinessException(message=f"不支持的文件类型：{ext or '无后缀'}", code=400)
+        raise BusinessException(
+            message=f"公开图片上传仅支持 jpg/png/gif/webp 格式，不支持：{ext or '无后缀'}",
+            code=400,
+        )
+    content_type = (file.content_type or "").lower()
+    if content_type and content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+        raise BusinessException(
+            message=f"文件内容类型（{content_type}）不是合法图片格式",
+            code=400,
+        )
 
     # 2. 生成全站唯一磁盘文件名（毫秒时间戳 + 8 位随机十六进制 UUID + 原后缀），防同名覆盖
     disk_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}{ext}"

@@ -35,9 +35,19 @@ def login(db: Session, data: LoginRequest) -> LoginResponse:
     if user.status != 1:
         raise BusinessException(message="账号已被禁用，请联系管理员", code=403)
 
-    # 4. 签发 JWT 通行证并返回脱敏用户信息
-    token = create_access_token(user_id=user.id)
+    # 4. 签发带当前 token_version 的 JWT 通行证并返回脱敏用户信息
+    token = create_access_token(user_id=user.id, token_version=user.token_version)
     return LoginResponse(token=token, user=UserResponse.model_validate(user))
+
+
+def logout(db: Session, current_user: User) -> None:
+    """
+    服务端主动退出登录（修复审计发现 #6）：
+    递增当前用户的 token_version，令该账号此前签发的所有 JWT 立即失效，
+    不再仅依赖前端清空 localStorage！
+    """
+    current_user.token_version += 1
+    db.commit()
 
 
 def register(db: Session, data: RegisterRequest) -> UserResponse:

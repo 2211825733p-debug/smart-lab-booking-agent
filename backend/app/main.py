@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect as sa_inspect, text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import api_router
@@ -26,7 +27,7 @@ from app.common.exceptions import (
     validation_exception_handler,
 )
 from app.common.response import Response
-from app.config import UPLOAD_DIR
+from app.config import UPLOAD_DIR, validate_runtime_security
 from app.database import Base, engine
 
 # 必须导入所有 ORM 模型，否则 Base.metadata.create_all 无法感知这些表结构！
@@ -40,18 +41,41 @@ from app.services.reservation_service import run_expire_scan
 logger = logging.getLogger("uvicorn.error")
 
 
+def ensure_schema_columns() -> None:
+    """
+    轻量幂等列补齐：对已存在的老表自动补充新增列（例如 users.token_version），
+    避免从旧版本升级时因 create_all 不改已有表结构而缺列报错。
+    """
+    inspector = sa_inspect(engine)
+    if inspector.has_table("users"):
+        user_cols = {col["name"] for col in inspector.get_columns("users")}
+        if "token_version" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN token_version INT NOT NULL DEFAULT 1 COMMENT 'JWT 会话版本号'"
+                    )
+                )
+            logger.info("已为存量 users 表自动补充 token_version 列")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     应用生命周期管理器：
     - 启动阶段：
-      1. 自动创建尚不存在的数据库表（users / labs / equipments / reservations，幂等操作）
-      2. 启动过期未审核预约的后台定时扫描协程（每 60 秒扫描一次）
+      0. 生产环境安全配置闸门校验（APP_ENV=prod 时缺强密钥直接拒绝启动）
+      1. 自动创建尚不存在的数据库表并补齐存量表新增列（幂等操作）
+      2. 线程池预热 RAG 向量知识库
+      3. 启动过期未审核预约的后台定时扫描协程（每 60 秒扫描一次）
     - 关闭阶段：
       优雅取消后台定时任务，防止 uvicorn 热重载或停机时残留后台协程
     """
+    validate_runtime_security()
+
     try:
         Base.metadata.create_all(bind=engine)
+        ensure_schema_columns()
         logger.info("数据库表结构检查/自动建表完成")
     except Exception as exc:
         logger.warning(

@@ -48,3 +48,9 @@ class User(Base):
     status: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, comment="状态：0-禁用，1-正常"
     )
+
+    # JWT 会话版本号（修复审计发现 #6）：
+    # 每次改密、管理员重置密码、禁用/变权或主动退出登录时自增，令该用户此前签发的所有旧 Token 瞬间失效！
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1", comment="JWT 会话版本号"
+    )

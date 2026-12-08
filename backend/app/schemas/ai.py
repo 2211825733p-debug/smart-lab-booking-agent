@@ -42,10 +42,13 @@ class ChatRequest(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """AI 对话响应体（第 23 章新增 used_tools，展示本次回答调用过的后端工具清单）。"""
+    """AI 对话响应体（含调用工具列表及服务端待确认草案列表）。"""
 
     reply: str = Field(..., description="大模型生成的 Markdown 格式回复内容")
     model: str = Field(..., description="本次实际调用的大模型名称")
     used_tools: list[str] = Field(
         default_factory=list, description="本轮对话中大模型实际触发的后端工具名称列表"
+    )
+    pending_actions: list[dict] = Field(
+        default_factory=list, description="本轮生成的服务端待确认写操作草案（需用户显式点击确认接口执行）"
     )

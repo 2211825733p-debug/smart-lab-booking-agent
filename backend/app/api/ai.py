@@ -1,22 +1,24 @@
 """
-AI 智能助手 API 路由模块（第 20–25 章）
+AI 智能助手 API 路由模块（生产级并发与安全加固完全体！）
 接口前缀：/api/ai
 
 接口清单：
-1. `POST /api/ai/chat`        ：同步整段返回版（保留，方便 Swagger 一键联调与兼容）
-2. `POST /api/ai/chat/stream` ：第 25 章核心 **SSE 流式输出 + 过程可见**版！
+1. `POST /api/ai/chat`                     ：LangGraph Agent 同步对话（兼容 Swagger 联调）
+2. `POST /api/ai/chat/stream`              ：LangGraph Agent SSE 流式对话（过程可见 + 无阻塞验权 + 工具短连接）
+3. `POST /api/ai/actions/{action_id}/confirm` ：服务端二次确认执行接口（一次性 Nonce + 重新 JWT 鉴权）
+4. `POST /api/ai/actions/{action_id}/reject`  ：取消/销毁待确认草案
 
-🔥 面试必考避坑（FastAPI 0.106 ~ 0.117 依赖生命周期陷阱，本项目 FastAPI=0.115.13）：
-- `StreamingResponse` 在路由函数 return 的那一刻，路由参数里的 `Depends(get_db)` 就会立刻执行
-  `finally: db.close()` 关闭数据库连接——此时异步生成器 `event_gen()` 甚至还没开始跑！
-- 因此 `/chat/stream` **绝不能把 `Depends(get_db)` 或鉴权得到的 ORM `current_user` 直接带进生成器**！
-- 正确做法：在生成器外部只保存纯标量 `user_id = current_user.id`，在 `event_gen()` 内部使用
-  `with SessionLocal() as db:` 独立开关数据库会话，并重新查库核对用户未被禁用，流结束或客户端断开时自动释放连接！
+🔥 相比第 25 章初版再进一步加固（修复审计发现 #1、#4、#7）：
+- `/chat/stream` 不再在整条 SSE 长连接期间一直霸占 1 条 MySQL 连接，也不在事件循环里同步调 `db.get`：
+  1) 生成器开头用 `await asyncio.to_thread(_is_user_active, user_id)` 非阻塞核对账号状态；
+  2) 随后每次工具调用自己独立短借/快还 `SessionLocal()`，高并发下绝不耗尽数据库连接池！
+- 写操作彻底收口到 `/actions/{action_id}/confirm`，大模型无法绕过用户显式点击直接改库！
 """
 
+import asyncio
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -25,7 +27,7 @@ from app.database import SessionLocal, get_db
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.schemas.ai import ChatRequest
-from app.services import agent_service
+from app.services import action_confirm_service, agent_service
 
 router = APIRouter(prefix="/ai", tags=["AI 智能助手"])
 
@@ -35,17 +37,20 @@ def _sse_frame(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _is_user_active(user_id: int) -> bool:
+    """在独立线程池 + 独立短会话中核对账号仍存在且未被禁用，绝不阻塞异步事件循环。"""
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        return user is not None and user.status == 1
+
+
 @router.post("/chat", summary="LangGraph 智能预约 Agent 同步对话（需登录）")
 def ai_chat(
     data: ChatRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ):
-    """
-    接收多轮对话历史 messages，运行 LangGraph 状态图并在整段生成完成后一次性返回 JSON。
-    保持普通 `def` 同步路由，由 FastAPI 线程池并发执行，避免阻塞事件循环。
-    """
-    result = agent_service.run_agent(db, current_user, data)
+    """同步调用 LangGraph Agent，所有工具各自独立短借数据库会话。"""
+    result = agent_service.run_agent(current_user, data)
     return Response.success(data=result)
 
 
@@ -56,32 +61,50 @@ async def ai_chat_stream(
 ):
     """
     SSE 流式对话接口（text/event-stream）：
-    边执行 LangGraph 工具链边实时向前端推送 status / tool_start / tool_end / token / done / error 事件。
+    边执行 LangGraph 工具链边实时推送 status / tool_start / tool_end / action_confirm / token / done / error 事件。
     """
-    # ⚠️ 只提取标量 user_id，绝不把 Depends(get_current_user) 的 detached ORM 对象带入流式生成器！
+    # 只保留纯标量 user_id，不向生成器传递任何 ORM 实例或 Depends(get_db) 会话
     user_id = current_user.id
 
     async def event_gen():
-        # 生成器真正开始产出数据时才开启独立数据库会话；流正常结束、报错或前端点击「停止生成」均会可靠关闭！
-        with SessionLocal() as db:
-            stream_user = db.get(User, user_id)
-            # 再次核对账号状态，防止鉴权与流式执行之间账号被删除或禁用
-            if stream_user is None or stream_user.status != 1:
-                yield _sse_frame(
-                    {"type": "error", "message": "当前账号不存在或已被禁用，请重新登录"}
-                )
-                return
+        # 放入线程池执行同步 DB 核对，绝不阻塞 FastAPI 事件循环！
+        active = await asyncio.to_thread(_is_user_active, user_id)
+        if not active:
+            yield _sse_frame(
+                {"type": "error", "message": "当前账号不存在或已被禁用，请重新登录"}
+            )
+            return
 
-            async for event in agent_service.stream_agent(db, stream_user, data):
-                yield _sse_frame(event)
+        async for event in agent_service.stream_agent(user_id, data):
+            yield _sse_frame(event)
 
     return StreamingResponse(
         event_gen(),
         media_type="text/event-stream; charset=utf-8",
         headers={
-            # 禁用浏览器、Vite 代理及线上 Nginx 缓存/缓冲，确保每个 token 毫秒级直达前端！
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/actions/{action_id}/confirm", summary="确认执行 AI 生成的预约/取消草案（一次性 Nonce）")
+def confirm_ai_action(
+    action_id: str = Path(..., min_length=8, max_length=128, description="服务端下发的一次性确认单 ID"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """服务端二次确认闸门：重新 JWT 鉴权、核对归属人、原子消费一次性 Nonce 后真正落库。"""
+    result = action_confirm_service.confirm_pending_action(db, current_user, action_id)
+    return Response.success(data=result, message=result["message"])
+
+
+@router.post("/actions/{action_id}/reject", summary="取消 AI 生成的待确认草案")
+def reject_ai_action(
+    action_id: str = Path(..., min_length=8, max_length=128, description="服务端下发的一次性确认单 ID"),
+    current_user: User = Depends(get_current_user),
+):
+    """用户放弃该草案，服务端立即销毁对应 Nonce。"""
+    action_confirm_service.reject_pending_action(current_user, action_id)
+    return Response.success(message="已取消该操作草案")

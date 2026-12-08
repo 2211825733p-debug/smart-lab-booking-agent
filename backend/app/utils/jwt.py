@@ -17,12 +17,13 @@ import jwt
 from app.config import settings
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, token_version: int = 1) -> str:
     """
-    为登录成功的用户签发一个带过期时间的 JWT Token。
+    为登录成功的用户签发一个带过期时间与会话版本号（tv）的 JWT Token。
 
     参数：
         user_id: 数据库中用户的主键 ID
+        token_version: 用户当前的 token_version（改密/重置密码/退出登录时递增，立即废除旧 Token！）
     返回：
         签发好的 JWT 字符串（形如 "eyJhbGciOi..."）
     """
@@ -31,9 +32,11 @@ def create_access_token(user_id: int) -> str:
 
     # payload（载荷）：要写进电子工牌的信息
     # - "user_id"：自定义字段，用来记住是谁登录的
+    # - "tv"：token_version，鉴权时与数据库 users.token_version 核对，不一致即强制失效
     # - "exp"：JWT 官方固定保留字段名（Expiration Time），不能乱改名；PyJWT 解析时会自动校验是否已超过这个时间
     payload = {
         "user_id": user_id,
+        "tv": token_version,
         "exp": expire,
     }
 

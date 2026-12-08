@@ -28,6 +28,29 @@ export function aiChatApi(data) {
 }
 
 /**
+ * 确认执行 AI 生成的待确认写操作草案（POST /api/ai/actions/{actionId}/confirm）
+ * 服务端重新校验 JWT、核对归属并原子消费一次性 Nonce 后才真正写数据库！
+ * @param {string} actionId 服务端签发的一次性确认单 ID
+ */
+export function confirmAiActionApi(actionId) {
+  return request({
+    url: `/api/ai/actions/${actionId}/confirm`,
+    method: 'post'
+  })
+}
+
+/**
+ * 放弃/销毁 AI 生成的待确认草案（POST /api/ai/actions/{actionId}/reject）
+ * @param {string} actionId 服务端签发的一次性确认单 ID
+ */
+export function rejectAiActionApi(actionId) {
+  return request({
+    url: `/api/ai/actions/${actionId}/reject`,
+    method: 'post'
+  })
+}
+
+/**
  * 解析并分发单条完整 SSE 事件块（兼容 \r\n 与多行 data: 拼接）
  * @param {string} rawBlock 以双换行分隔出的单条 SSE 原始文本块
  * @param {(evt: object) => void} onEvent 事件回调函数

@@ -5,7 +5,9 @@
 - 用了 joinedload：SQLAlchemy 自动合成 1 条 LEFT OUTER JOIN SQL 一次性带出实验室名称！
 """
 
-from sqlalchemy import or_
+from datetime import datetime
+
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -13,6 +15,7 @@ from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.models.equipment import Equipment
 from app.models.lab import Lab
+from app.models.reservation import Reservation
 from app.schemas.equipment import (
     EquipmentCreateRequest,
     EquipmentResponse,
@@ -98,23 +101,77 @@ def create_equipment(db: Session, data: EquipmentCreateRequest) -> EquipmentResp
 def update_equipment(
     db: Session, equipment_id: int, data: EquipmentUpdateRequest
 ) -> EquipmentResponse:
-    """管理员更新设备：校验目标实验室存在，且同实验室下排除自身后不重名。"""
+    """
+    管理员更新设备（修复审计发现 #5）：
+    1. 严格遵循与 create_reservation 一致的锁顺序：先按升序锁父表 labs 行 -> 再锁子表 equipments 行，
+       既杜绝管理员“改维修/迁移实验室”与学生“预约该设备”并发冲突，又避免双向加锁死锁；
+    2. 若该设备存在未来/当前未结束的「待审核(0)/已通过(1)」有效预约，禁止将其改为维修或迁移到其他实验室！
+    """
+    # 先轻查当前归属 lab_id 以便按固定升序先锁父表 labs 行
+    snapshot = db.query(Equipment.lab_id).filter(Equipment.id == equipment_id).first()
+    if not snapshot:
+        raise BusinessException(message="实验室设备不存在", code=404)
+
+    payload = data.model_dump(exclude_unset=True)
+    old_lab_id = snapshot[0]
+    requested_lab_id = payload.get("lab_id") if payload.get("lab_id") is not None else old_lab_id
+
+    # 按升序锁住涉及到的父实验室行（单室锁 1 行，跨室迁移按 id 升序锁 2 行防死锁）
+    lab_ids_to_lock = sorted({old_lab_id, requested_lab_id})
+    locked_labs = (
+        db.query(Lab)
+        .filter(Lab.id.in_(lab_ids_to_lock))
+        .order_by(Lab.id.asc())
+        .with_for_update()
+        .all()
+    )
+    locked_lab_map = {item.id: item for item in locked_labs}
+    if requested_lab_id not in locked_lab_map:
+        raise BusinessException(message="所属实验室不存在", code=404)
+
     equipment = (
         db.query(Equipment)
-        .options(joinedload(Equipment.lab))
         .filter(Equipment.id == equipment_id)
+        .with_for_update()
         .first()
     )
     if not equipment:
         raise BusinessException(message="实验室设备不存在", code=404)
 
-    payload = data.model_dump(exclude_unset=True)
-    target_lab_id = payload.get("lab_id", equipment.lab_id)
-    target_name = payload.get("name", equipment.name)
+    target_lab_id = payload.get("lab_id") if payload.get("lab_id") is not None else equipment.lab_id
+    target_name = payload.get("name") if payload.get("name") is not None else equipment.name
+    target_status = payload.get("status") if payload.get("status") is not None else equipment.status
+    target_lab = locked_lab_map[target_lab_id]
 
-    lab = db.query(Lab).filter(Lab.id == target_lab_id).first()
-    if not lab:
-        raise BusinessException(message="所属实验室不存在", code=404)
+    # 若准备停用维修（status -> 0）或迁移实验室（lab_id 变更），检查是否存在尚未结束的有效预约！
+    is_disabling = target_status == 0 and equipment.status != 0
+    is_moving_lab = target_lab_id != equipment.lab_id
+    if is_disabling or is_moving_lab:
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        now_time = now.strftime("%H:%M")
+        active_booking = (
+            db.query(Reservation)
+            .filter(
+                Reservation.equipment_id == equipment_id,
+                Reservation.status.in_([0, 1]),
+                or_(
+                    Reservation.date > today,
+                    and_(Reservation.date == today, Reservation.end_time > now_time),
+                ),
+            )
+            .with_for_update()
+            .first()
+        )
+        if active_booking:
+            action_desc = "迁移所属实验室" if is_moving_lab else "设为维修中"
+            raise BusinessException(
+                message=(
+                    f"该设备在 {active_booking.date} {active_booking.start_time}~{active_booking.end_time} "
+                    f"存在有效预约，请先处理对应预约后再{action_desc}"
+                ),
+                code=400,
+            )
 
     exists = (
         db.query(Equipment)
@@ -126,7 +183,9 @@ def update_equipment(
         .first()
     )
     if exists:
-        raise BusinessException(message=f"实验室「{lab.name}」中已存在同名设备「{target_name}」", code=400)
+        raise BusinessException(
+            message=f"实验室「{target_lab.name}」中已存在同名设备「{target_name}」", code=400
+        )
 
     for field, value in payload.items():
         if field in ("lab_id", "name", "quantity", "status") and value is None:
@@ -135,8 +194,10 @@ def update_equipment(
 
     db.commit()
     db.refresh(equipment)
-    # 关键：返回组装好 lab_name 的 _to_response(equipment)，不要漏掉 lab_name！
-    return _to_response(equipment)
+    # 重新确保关联 lab 名称准确返回
+    res = EquipmentResponse.model_validate(equipment)
+    res.lab_name = target_lab.name
+    return res
 
 
 def delete_equipment(db: Session, equipment_id: int) -> None:

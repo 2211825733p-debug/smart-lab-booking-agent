@@ -20,6 +20,11 @@ cd D:\projects\my-lab-agent\backend
 ```
 - 后端根地址：http://127.0.0.1:8000/
 - **Swagger 交互式接口文档**：http://127.0.0.1:8000/docs
+- **一键运行自动化回归测试（8 项全栈测试）**：
+  ```powershell
+  cd D:\projects\my-lab-agent\backend
+  .\.venv\Scripts\pytest.exe -v
+  ```
 
 ### 2. 启动前端（Vue 3 + Vite · 5173 端口）
 ```powershell
@@ -104,7 +109,7 @@ D:\projects\my-lab-agent\
 | └ `api/lab.py` | 实验室接口 | 查列表/详情（登录可用）+ 管理员增删改实验室 |
 | └ `api/equipment.py` | 设备接口 | 查设备列表（登录可用，`joinedload` 预加载 `lab_name`）+ 管理员增删改设备 |
 | └ `api/reservation.py` | 预约接口（第 18–19 章） | 提交预约（`POST`）、角色隔离分页查询（`GET /list`）、本人取消（`PUT /{id}/cancel`）与管理员审核（`PUT /{id}/audit`） |
-| └ `api/ai.py` | AI 智能体接口（第 20–25 章） | 提供同步 `POST /api/ai/chat` 与 SSE 流式 `POST /api/ai/chat/stream`（生成器内独立 `SessionLocal` 防 FastAPI 0.115 提前断连） |
+| └ `api/ai.py` | AI 智能体接口（第 20–25 章 + 审计加固） | 同步 `/chat`、SSE 流式 `/chat/stream`（线程池非阻塞验权 + 工具独立短连接）、以及服务端二次确认接口 `/actions/{id}/confirm` 与 `/reject` |
 | └ `api/dashboard.py` | 首页统计接口（第 26 章） | 提供 `GET /api/dashboard/stats` 一次性聚合实验室/设备/预约统计与近期动态 |
 | **`app/schemas/`** | **数据契约层（安检+滤网）** | 基于 Pydantic 定义请求入参校验规则和响应脱敏结构，同时自动生成 Swagger `/docs` 文档 |
 | └ `schemas/auth.py` | 认证数据结构 | `LoginRequest`（含 UTF-8 72 字节密码自定义校验器）与 `LoginResponse(token, user)` |
@@ -122,14 +127,16 @@ D:\projects\my-lab-agent\
 | └ `services/reservation_service.py` | 预约核心业务（第 18–19 章🔥） | 7 重校验 + `labs` 父行悲观锁 + 半开区间交叉冲突 + 三表 `joinedload` 查询 + IDOR 防越权取消 + 审核状态机 + `asyncio.to_thread` 过期定时扫描 |
 | └ `services/ai_service.py` | AI 对话 + Tool Calling（第 20/22/23 章🔧） | OpenAI 兼容客户端、20 条滑动窗口、RAG 自动检索注入、以及 `list_open_labs` / `list_lab_equipments` 多轮查库循环（含防死循环与脏参数容错） |
 | └ `services/kb_service.py` | RAG 向量知识库（第 22 章📚） | 基于 `ChromaDB`（cosine 空间）+ 本地 `BAAI/bge-small-zh-v1.5`（D 盘 `D:\cache\hf` 离线优先），支持 MD5 增量同步、阈值防噪声与 `lifespan` 预热 |
-| └ `services/agent_tools.py` | Agent 闭包工具工厂（第 24 章🛡️） | 闭包绑定 `db` 与 JWT `current_user`（零暴露 `user_id` 防注入），提供查日期/RAG/查实验室/查设备/查我的预约/提交预约/取消预约共 7 个工具 |
-| └ `services/agent_service.py` | LangGraph 状态图与 SSE 流（第 24–25 章⚡） | `StateGraph(MessagesState)` + `ToolNode` + `tools_condition` + `astream_events(v2)` 实时事件流 + `recursion_limit` 防死循环 |
+| └ `services/agent_tools.py` | Agent 闭包工具工厂（审计加固🛡️） | 仅捕获标量 `user_id`（零暴露参数 + 每工具独立短 `SessionLocal()` 防并行竞态），写工具改为生成服务端待确认草案 |
+| └ `services/action_confirm_service.py` | 服务端二次确认闸门（审计加固🔐） | 绑定 `user_id`、5 分钟 TTL 与一次性 Nonce 原子消费，彻底堵死大模型 Prompt 注入绕过确认直接写库 |
+| └ `services/agent_service.py` | LangGraph 状态图与 SSE 流（第 24–25 章⚡） | `StateGraph(MessagesState)` + `ToolNode` + `astream_events(v2)` 推送 `action_confirm` 交互确认卡片事件 + `recursion_limit` |
 | └ `services/dashboard_service.py` | 首页聚合统计业务（第 26 章🏁） | SQL `GROUP BY` 聚合预约各状态数 + 三表 `joinedload` 近期动态 + 管理员/学生双口径隔离 |
 | **`app/models/`** | **ORM 模型层（建表图纸）** | 用 Python 类映射 MySQL 表结构，启动时自动建表，查库不用手拼 SQL |
 | └ `models/user.py` | 用户表模型 | 映射 MySQL `users` 表（账号唯一约束、bcrypt 密码哈希、角色、状态等） |
 | └ `models/lab.py` | 实验室表模型 | 映射 MySQL `labs` 表（名称唯一、位置、容量、开放起止时间、状态） |
 | └ `models/equipment.py` | 设备表模型 | 映射 MySQL `equipments` 表（外键关联 `labs.id` + `relationship` 关联） |
 | └ `models/reservation.py` | 预约表模型（第 18 章） | 映射 MySQL `reservations` 表（`user_id`/`lab_id`/可空 `equipment_id`/时段/状态 0-3） |
+| **`backend/tests/`** | **自动化回归测试套件（`pytest`）** | 覆盖安全鉴权（`token_version` 吊销/图片上传/`prod` 启动强检）、5 线程并发防超卖、2 条 SQL 断言、并行工具隔离、服务端二次确认防重放、RAG 与 SSE 全链路 |
 | **`backend/data/kb/`** | **RAG 原始知识库（第 22 章）** | 存放 4 份规章制度 Markdown（`预约规则.md`、`安全规范.md`、`开放时间.md`、`设备使用.md`），改动后重启自动增量向量化 |
 | **`backend/data/chroma/`** | **ChromaDB 向量持久化目录** | 本地自动生成的向量索引库（不提交 Git，位于 D 盘项目内） |
 | **`app/dependencies/`** | **依赖注入层（安检门）** | 放在接口参数 `Depends(...)` 里，进入接口前自动拦截未登录或无权限请求 |

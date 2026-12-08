@@ -76,7 +76,17 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # 5. 所有检查全部通过，把当前登录用户对象注入到接口函数中直接使用
+    # 5. 核对会话版本号 tv（修复审计发现 #6）：
+    # 只要用户改过密码、被管理员重置密码、变更角色或主动退出登录，旧 Token 立刻失效！
+    token_tv = payload.get("tv")
+    if token_tv != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录凭证已失效（密码变更或已退出登录），请重新登录",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # 6. 所有检查全部通过，把当前登录用户对象注入到接口函数中直接使用
     return user
 
 

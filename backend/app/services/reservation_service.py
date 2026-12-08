@@ -88,14 +88,24 @@ def create_reservation(
     if data.date == current_date and data.start_time < current_time:
         raise BusinessException(message="当天的预约开始时间不能早于当前时刻", code=400)
 
-    # ==================== 校验 4–5：锁住父资源实验室行 + 校验开放状态与时段 ====================
-    # 🔥 并发与事务核心（面试题库 Q12）：
+    # ==================== 校验 4–5：锁住父资源实验室行 + 拿锁后重检时间 + 校验开放时段 ====================
+    # 🔥 并发与事务核心（面试题库 Q12 + 审计发现 #5 加固）：
     # 1. 对目标实验室行执行 SELECT ... FROM labs WHERE id = ? FOR UPDATE 加排他行锁；
-    # 2. 统一锁在父资源 lab_id 上，使同一实验室的「整间预约」与「设备预约」串行排队，杜绝并发超卖；
-    # 3. 放在事务首条查询（或配合冲突查询一起用当前读），避免 MySQL REPEATABLE READ 读到旧快照！
+    # 2. 统一锁顺序为：先父表 labs 行 -> 再子表 equipments 行 -> 最后 reservations 冲突当前读，
+    #    与 equipment_service.update_equipment 严格保持同一锁顺序，既消灭并发脏状态又避免死锁！
     lab = db.query(Lab).filter(Lab.id == data.lab_id).with_for_update().first()
     if not lab:
         raise BusinessException(message="实验室不存在", code=404)
+
+    # 拿锁后重新读取服务器当前时刻，防止请求在等锁期间预约开始时间已经过去！
+    now_after_lock = datetime.now()
+    current_date_after_lock = now_after_lock.strftime("%Y-%m-%d")
+    current_time_after_lock = now_after_lock.strftime("%H:%M")
+    if data.date < current_date_after_lock or (
+        data.date == current_date_after_lock and data.start_time < current_time_after_lock
+    ):
+        raise BusinessException(message="所选预约开始时间已过，请选择更晚的时段", code=400)
+
     if lab.status != 1:
         raise BusinessException(message=f"实验室「{lab.name}」当前已关闭，无法预约", code=400)
     if lab.open_time and data.start_time < lab.open_time:
@@ -107,10 +117,15 @@ def create_reservation(
             message=f"预约结束时间不能晚于实验室关闭时间（{lab.close_time}）", code=400
         )
 
-    # ==================== 校验 6：若预约具体设备，核对设备存在、归属该实验室且未维修 ====================
+    # ==================== 校验 6：若预约具体设备，加行锁核对设备存在、归属该实验室且未维修 ====================
     equipment: Equipment | None = None
     if data.equipment_id is not None:
-        equipment = db.query(Equipment).filter(Equipment.id == data.equipment_id).first()
+        equipment = (
+            db.query(Equipment)
+            .filter(Equipment.id == data.equipment_id)
+            .with_for_update()
+            .first()
+        )
         if not equipment:
             raise BusinessException(message="所选实验室设备不存在", code=404)
         # 安全细节：防止前端/大模型把“A 实验室”和“B 实验室的设备”混搭提交！

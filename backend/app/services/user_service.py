@@ -52,6 +52,8 @@ def update_password(db: Session, user: User, data: PasswordUpdateRequest) -> Non
         raise BusinessException(message="新密码不能与原密码相同", code=400)
 
     user.password = hash_password(data.new_password)
+    # 改密成功后递增 token_version，强制撤销该账号所有旧 JWT 会话！
+    user.token_version += 1
     db.commit()
 
 
@@ -150,10 +152,17 @@ def update_user(
         if update_fields.get("role") == "student":
             raise BusinessException(message="不能将当前登录的管理员降级为学生", code=400)
 
+    old_status = user.status
+    old_role = user.role
+
     for field, value in update_fields.items():
         if field in ("name", "role", "status") and value is None:
             continue
         setattr(user, field, value)
+
+    # 若管理员禁用了账号或变更了角色权限，同步递增 token_version 令旧会话立即失效
+    if user.status != old_status or user.role != old_role:
+        user.token_version += 1
 
     db.commit()
     db.refresh(user)
@@ -191,5 +200,7 @@ def reset_user_password(db: Session, user_id: int) -> str:
         raise BusinessException(message="用户不存在", code=404)
 
     user.password = hash_password(DEFAULT_RESET_PASSWORD)
+    # 管理员重置密码后递增 token_version，强制踢下线该用户的全部旧会话
+    user.token_version += 1
     db.commit()
     return DEFAULT_RESET_PASSWORD

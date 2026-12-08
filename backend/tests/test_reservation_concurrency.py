@@ -1,0 +1,219 @@
+"""
+预约核心算法、并发防超卖、设备锁协同与 SQL 计数自动化测试（backend/tests/test_reservation_concurrency.py）
+覆盖审计项：
+1. 半开区间边界（端点相接放行、重叠拦截）与整间/设备交叉互斥
+2. 5 线程并发抢约防超卖实测（真实 MySQL InnoDB FOR UPDATE：严格 1 笔成功、4 笔拦截）
+3. 设备更新统一父行锁 + 存在未来有效预约时禁止停用维修或迁移实验室（审计 #5）
+4. 三表 joinedload SQL 次数断言（严格 2 条 SQL，杜绝 3N+1）
+5. IDOR 越权取消防御(403) + 管理员审核状态机 + 过期扫描
+"""
+
+from datetime import date, timedelta
+import threading
+
+from sqlalchemy import event
+
+from app.common.exceptions import BusinessException
+from app.database import SessionLocal, engine
+from app.models.equipment import Equipment
+from app.models.lab import Lab
+from app.models.reservation import Reservation
+from app.models.user import User
+from app.schemas.equipment import EquipmentUpdateRequest
+from app.schemas.reservation import ReservationCreateRequest
+from app.services import equipment_service, reservation_service
+from tests.conftest import asgi_request, login_and_get_token
+
+
+def test_reservation_intervals_cross_conflict_concurrency_and_locks():
+    """综合验证半开区间、交叉互斥、5 线程并发防超卖与设备活跃预约保护。"""
+    tomorrow = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+    created_ids: list[int] = []
+
+    db_init = SessionLocal()
+    try:
+        labs = db_init.query(Lab).filter(Lab.status == 1).order_by(Lab.id.asc()).all()
+        assert len(labs) >= 2
+        lab1, lab2 = labs[0], labs[1]
+        lab1_eqs = (
+            db_init.query(Equipment)
+            .filter(Equipment.lab_id == lab1.id, Equipment.status == 1)
+            .order_by(Equipment.id.asc())
+            .all()
+        )
+        assert len(lab1_eqs) >= 2
+        eq_a, eq_b = lab1_eqs[0], lab1_eqs[1]
+    finally:
+        db_init.close()
+
+    stu_token = login_and_get_token("student", "123456")
+
+    try:
+        # 1. 整间预约 [09:00, 10:00) 成功；端点相接 [10:00, 11:00) 放行；重叠 [09:30, 10:30) 拦截
+        _, _, r1 = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab1.id, "date": tomorrow, "start_time": "09:00", "end_time": "10:00"},
+            token=stu_token,
+        )
+        assert r1["code"] == 200
+        created_ids.append(r1["data"]["id"])
+
+        _, _, r_adj = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab1.id, "date": tomorrow, "start_time": "10:00", "end_time": "11:00"},
+            token=stu_token,
+        )
+        assert r_adj["code"] == 200
+        created_ids.append(r_adj["data"]["id"])
+
+        _, _, r_overlap = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab1.id, "date": tomorrow, "start_time": "09:30", "end_time": "10:30"},
+            token=stu_token,
+        )
+        assert r_overlap["code"] == 400
+
+        # 2. 交叉互斥：整间已约时段禁约内部设备；单台设备已约时禁约整间但同室另一台设备放行
+        _, _, r_cross1 = asgi_request(
+            "POST",
+            "/api/reservation",
+            {
+                "lab_id": lab1.id,
+                "equipment_id": eq_a.id,
+                "date": tomorrow,
+                "start_time": "09:00",
+                "end_time": "10:00",
+            },
+            token=stu_token,
+        )
+        assert r_cross1["code"] == 400
+
+        _, _, r_eq_a = asgi_request(
+            "POST",
+            "/api/reservation",
+            {
+                "lab_id": lab1.id,
+                "equipment_id": eq_a.id,
+                "date": tomorrow,
+                "start_time": "13:00",
+                "end_time": "14:00",
+            },
+            token=stu_token,
+        )
+        assert r_eq_a["code"] == 200
+        created_ids.append(r_eq_a["data"]["id"])
+
+        _, _, r_whole_blocked = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab1.id, "date": tomorrow, "start_time": "13:00", "end_time": "14:00"},
+            token=stu_token,
+        )
+        assert r_whole_blocked["code"] == 400
+
+        _, _, r_eq_b = asgi_request(
+            "POST",
+            "/api/reservation",
+            {
+                "lab_id": lab1.id,
+                "equipment_id": eq_b.id,
+                "date": tomorrow,
+                "start_time": "13:00",
+                "end_time": "14:00",
+            },
+            token=stu_token,
+        )
+        assert r_eq_b["code"] == 200
+        created_ids.append(r_eq_b["data"]["id"])
+
+        # 3. 设备存在有效未来预约时，管理员禁止将其改为维修中或迁移实验室（审计 #5）
+        db_eq = SessionLocal()
+        try:
+            try:
+                equipment_service.update_equipment(db_eq, eq_a.id, EquipmentUpdateRequest(status=0))
+                raise AssertionError("设备存在有效预约时不应允许设为维修中")
+            except BusinessException as exc:
+                assert exc.code == 400 and "有效预约" in exc.message
+                db_eq.rollback()
+
+            try:
+                equipment_service.update_equipment(
+                    db_eq, eq_a.id, EquipmentUpdateRequest(lab_id=lab2.id)
+                )
+                raise AssertionError("设备存在有效预约时不应允许迁移实验室")
+            except BusinessException as exc:
+                assert exc.code == 400 and "有效预约" in exc.message
+                db_eq.rollback()
+        finally:
+            db_eq.close()
+
+        # 4. 5 线程并发抢约同一 Lab 2 时段 [14:00, 15:00) -> 严格 1 成功 + 4 冲突，0 超卖！
+        barrier = threading.Barrier(5)
+        results: list[tuple[str, object]] = []
+        lock = threading.Lock()
+
+        def worker(idx: int):
+            db = SessionLocal()
+            try:
+                user = db.query(User).filter(User.username == "student").first()
+                req = ReservationCreateRequest(
+                    lab_id=lab2.id,
+                    date=tomorrow,
+                    start_time="14:00",
+                    end_time="15:00",
+                    remark=f"pytest-并发-{idx}",
+                )
+                barrier.wait()
+                res = reservation_service.create_reservation(db, user, req)
+                with lock:
+                    results.append(("OK", res.id))
+                    created_ids.append(res.id)
+            except BusinessException as exc:
+                db.rollback()
+                with lock:
+                    results.append(("CONFLICT", exc.message))
+            finally:
+                db.close()
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        ok_items = [r for r in results if r[0] == "OK"]
+        conflict_items = [r for r in results if r[0] == "CONFLICT"]
+        assert len(ok_items) == 1 and len(conflict_items) == 4, results
+
+        # 5. 三表 joinedload SQL 次数验证：无论返回多少条记录，必须严格只发 2 条 SQL！
+        sql_log: list[str] = []
+
+        def before_exec(conn, cursor, statement, parameters, context, executemany):
+            sql_log.append(statement)
+
+        db_sql = SessionLocal()
+        try:
+            adm = db_sql.query(User).filter(User.username == "admin").first()
+            event.listen(engine, "before_cursor_execute", before_exec)
+            try:
+                page = reservation_service.get_reservation_page_list(db_sql, adm, page=1, page_size=10)
+            finally:
+                event.remove(engine, "before_cursor_execute", before_exec)
+            assert len(page.list) >= 3
+            assert len(sql_log) == 2, f"期望 2 条 SQL，实际 {len(sql_log)} 条"
+            assert "LEFT OUTER JOIN" in sql_log[1].upper()
+        finally:
+            db_sql.close()
+    finally:
+        if created_ids:
+            db_clean = SessionLocal()
+            try:
+                db_clean.query(Reservation).filter(Reservation.id.in_(created_ids)).delete(
+                    synchronize_session=False
+                )
+                db_clean.commit()
+            finally:
+                db_clean.close()

@@ -131,6 +131,78 @@
               v-html="renderMarkdown(msg.content)"
             />
 
+            <!-- 服务端二次确认卡片区（只有用户亲自点击「确认执行」调鉴权接口，后端才会真正写库！） -->
+            <div v-if="msg.pendingActions?.length" class="confirm-cards">
+              <div
+                v-for="action in msg.pendingActions"
+                :key="action.action_id"
+                class="confirm-card"
+              >
+                <div class="confirm-card-header">
+                  <span class="confirm-card-title">
+                    🛡️ {{ action.summary?.title || '请确认待执行操作' }}
+                  </span>
+                  <el-tag
+                    size="small"
+                    :type="
+                      action.status === 'confirmed'
+                        ? 'success'
+                        : action.status === 'rejected'
+                          ? 'info'
+                          : 'warning'
+                    "
+                  >
+                    {{
+                      action.status === 'confirmed'
+                        ? '已确认执行'
+                        : action.status === 'rejected'
+                          ? '已取消'
+                          : '待你确认'
+                    }}
+                  </el-tag>
+                </div>
+
+                <div class="confirm-card-body">
+                  <div v-if="action.summary?.lab_name">
+                    <strong>实验室：</strong>{{ action.summary.lab_name }}
+                  </div>
+                  <div v-if="action.summary?.equipment_name">
+                    <strong>设备：</strong>{{ action.summary.equipment_name }}
+                  </div>
+                  <div v-if="action.summary?.date">
+                    <strong>预约时段：</strong>{{ action.summary.date }}
+                    {{ action.summary.start_time }} ~ {{ action.summary.end_time }}
+                  </div>
+                  <div v-if="action.summary?.remark">
+                    <strong>备注：</strong>{{ action.summary.remark }}
+                  </div>
+                  <div v-if="action.resultMessage" class="confirm-result-msg">
+                    {{ action.resultMessage }}
+                  </div>
+                </div>
+
+                <div v-if="action.status === 'pending'" class="confirm-card-actions">
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :loading="action.submitting"
+                    @click="handleConfirmAction(action)"
+                  >
+                    确认执行
+                  </el-button>
+                  <el-button
+                    size="small"
+                    plain
+                    :disabled="action.submitting"
+                    @click="handleRejectAction(action)"
+                  >
+                    放弃
+                  </el-button>
+                  <span class="confirm-card-tip">服务端一次性校验 · 5 分钟内有效</span>
+                </div>
+              </div>
+            </div>
+
             <!-- 刚连接还没吐出第一个字且也没调工具时的轻提示 -->
             <div
               v-else-if="msg.streaming && !msg.steps?.length && !msg.statusText"
@@ -185,7 +257,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { aiChatStreamApi } from '@/api/ai'
+import { aiChatStreamApi, confirmAiActionApi, rejectAiActionApi } from '@/api/ai'
 import { renderMarkdown } from '@/utils/markdown'
 import { useUser } from '@/utils/user'
 
@@ -273,6 +345,7 @@ const sendMessage = async (presetText) => {
     statusText: '正在思考...',
     steps: [],
     stepsExpanded: true,
+    pendingActions: [],
     streaming: true,
     isError: false,
     stopped: false
@@ -307,6 +380,19 @@ const sendMessage = async (presetText) => {
             targetStep.preview = evt.preview || ''
           }
           assistantMsg.statusText = '工具执行完成，正在整理回复...'
+        } else if (evt.type === 'action_confirm') {
+          // 收到服务端下发的待确认草案卡片：必须由用户点击按钮才触发真实写库！
+          assistantMsg.pendingActions.push(
+            reactive({
+              action_id: evt.action_id,
+              action_type: evt.action_type,
+              summary: evt.summary || {},
+              expires_in: evt.expires_in || 300,
+              status: 'pending',
+              submitting: false,
+              resultMessage: ''
+            })
+          )
         } else if (evt.type === 'token') {
           // 一旦开始吐正文，清掉顶部临时状态，让用户专注阅读流式打字机内容
           assistantMsg.statusText = ''
@@ -355,6 +441,40 @@ const sendMessage = async (presetText) => {
     sending.value = false
     activeAbortController = null
     await scrollToBottom()
+  }
+}
+
+/**
+ * 点击确认卡片中的「确认执行」：调用后端一次性 Nonce 鉴权接口真正提交/取消预约
+ */
+const handleConfirmAction = async (action) => {
+  if (action.submitting || action.status !== 'pending') return
+  action.submitting = true
+  try {
+    const res = await confirmAiActionApi(action.action_id)
+    action.status = 'confirmed'
+    action.resultMessage = `✅ ${res.message || res.data?.message || '操作已执行成功'}`
+    ElMessage.success(res.message || '操作已确认执行')
+  } catch (err) {
+    action.resultMessage = `❌ ${err?.message || '确认执行失败，请重试或让 AI 重新生成'}`
+  } finally {
+    action.submitting = false
+  }
+}
+
+/**
+ * 点击确认卡片中的「放弃」：通知服务端销毁该 Nonce
+ */
+const handleRejectAction = async (action) => {
+  if (action.submitting || action.status !== 'pending') return
+  action.submitting = true
+  try {
+    await rejectAiActionApi(action.action_id)
+    action.status = 'rejected'
+    action.resultMessage = '已放弃该操作，数据库未做任何修改。'
+    ElMessage.info('已取消该操作草案')
+  } finally {
+    action.submitting = false
   }
 }
 
@@ -615,6 +735,60 @@ onBeforeUnmount(() => {
 .stopped-note {
   margin-top: 6px;
   font-size: 12px;
+  color: #909399;
+}
+
+/* ==================== 服务端二次确认卡片样式 ==================== */
+.confirm-cards {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.confirm-card {
+  background-color: #fffbf0;
+  border: 1px solid #f5dab1;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.confirm-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.confirm-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.confirm-card-body {
+  font-size: 13px;
+  color: #606266;
+  line-height: 1.7;
+}
+
+.confirm-result-msg {
+  margin-top: 6px;
+  font-weight: 500;
+  color: #303133;
+}
+
+.confirm-card-actions {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.confirm-card-tip {
+  font-size: 11px;
   color: #909399;
 }
 

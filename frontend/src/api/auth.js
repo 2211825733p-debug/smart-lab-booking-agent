@@ -29,6 +29,16 @@ export function registerApi(data) {
 }
 
 /**
+ * 退出登录接口（POST /api/auth/logout）：通知后端递增 token_version 立即废除旧 JWT
+ */
+export function logoutApi() {
+  return request({
+    url: '/api/auth/logout',
+    method: 'post'
+  })
+}
+
+/**
  * 获取当前登录用户信息接口（GET /api/user/me）
  * 说明：request.js 请求拦截器会自动把 Authorization: Bearer <token> 带上
  */

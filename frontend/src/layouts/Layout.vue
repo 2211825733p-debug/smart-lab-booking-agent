@@ -106,6 +106,7 @@
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Menu as IconMenu } from '@element-plus/icons-vue'
+import { logoutApi } from '@/api/auth'
 import { useUser } from '@/utils/user'
 
 const route = useRoute()
@@ -117,13 +118,18 @@ const { userInfo, clearLoginData } = useUser()
  * 处理右上角用户下拉菜单点击事件
  * @param {string} command 菜单标识：profile | password | logout
  */
-const handleCommand = (command) => {
+const handleCommand = async (command) => {
   if (command === 'profile') {
     router.push('/manager/profile')
   } else if (command === 'password') {
     router.push('/manager/password')
   } else if (command === 'logout') {
-    // 清除 localStorage 里的 token 与用户信息，并重置内存中的 userInfo
+    // 先通知后端递增 token_version 真正吊销当前 JWT（即使后端暂时不可达，也不阻塞前端本地清缓存）
+    try {
+      await logoutApi()
+    } catch {
+      // 忽略网络或已过期异常，确保用户一定能退出
+    }
     clearLoginData()
     ElMessage.success('已退出登录')
     router.push('/login')

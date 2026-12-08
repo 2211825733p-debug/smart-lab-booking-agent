@@ -17,6 +17,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 class Settings(BaseSettings):
     """应用运行配置项，字段名与 .env 文件中的大写键名一一对应。"""
 
+    # 运行环境：dev（本地开发）/ prod（生产环境，缺强密钥或用默认口令将拒绝启动！）
+    APP_ENV: str = "dev"
+
     # MySQL 数据库连接地址（PyMySQL 驱动）
     DATABASE_URL: str = "mysql+pymysql://root:123456@127.0.0.1:3306/lab_agent"
 
@@ -47,6 +50,28 @@ class Settings(BaseSettings):
 # 全局配置单例
 settings = Settings()
 
+DEFAULT_DEV_JWT_SECRET = "dev-secret-key-change-me"
+DEFAULT_DEV_DB_URL = "mysql+pymysql://root:123456@127.0.0.1:3306/lab_agent"
+
+
+def validate_runtime_security(cfg: Settings | None = None) -> None:
+    """
+    生产环境启动安全闸门（修复审计发现 #3）：
+    当 APP_ENV=prod / production 时，禁止使用源码中可预测的默认 JWT 密钥、过短密钥或默认数据库口令，
+    发现任何一项直接抛出 RuntimeError 阻止带病上线！
+    """
+    target = cfg or settings
+    if (target.APP_ENV or "").strip().lower() not in ("prod", "production"):
+        return
+
+    secret = (target.JWT_SECRET_KEY or "").strip()
+    if not secret or secret == DEFAULT_DEV_JWT_SECRET or len(secret) < 32:
+        raise RuntimeError(
+            "生产环境安全拦截：JWT_SECRET_KEY 未配置强随机密钥（长度须 >= 32 且不能为默认值）"
+        )
+    if (target.DATABASE_URL or "").strip() == DEFAULT_DEV_DB_URL:
+        raise RuntimeError("生产环境安全拦截：禁止使用源码默认的开发数据库连接串")
+
 # 强制在任何 HuggingFace / sentence-transformers 库导入前绑定 D 盘缓存目录，杜绝误写 C 盘！
 os.environ.setdefault("HF_HOME", settings.HF_HOME)
 
@@ -65,17 +90,21 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 # 单个文件最大允许 10MB（头像/封面图及常见文档完全够用；1024*1024 = 1MB）
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
-# 后缀白名单（安全原则：只允许明确放行的扩展名，拒绝 .exe / .sh / .py / .html 等危险可执行文件）
+# 公开静态目录 /uploads 后缀白名单（修复审计发现 #2）：
+# 因为 /uploads 通过 StaticFiles 公开展示（仅用于用户头像、实验室封面、设备实拍图），
+# 因此白名单严格收窄为公开图片格式，禁止把可能含敏感内容的 PDF / Office / ZIP 放入公开目录！
 ALLOWED_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".png",
     ".gif",
     ".webp",
-    ".pdf",
-    ".doc",
-    ".docx",
-    ".xls",
-    ".xlsx",
-    ".zip",
+}
+
+# 允许的图片 MIME 类型白名单（配合后缀做双层校验）
+ALLOWED_IMAGE_CONTENT_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
 }

@@ -2,6 +2,7 @@
 backend/.venv/
 backend/uploads/
 backend/data/chroma/
+backend/.pytest_cache/
 **/__pycache__/
 *.py[cod]
 
