@@ -8,7 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/app/data/hf_cache
 
-# 先安装依赖，充分利用 Docker 分层缓存
+# 先通过 PyTorch 官方 CPU 源安装纯 CPU 版 torch，避免 Linux 容器拉取体积庞大的 CUDA 依赖，
+# 同时利用独立镜像层缓存加速后续构建，且完整保留本地 sentence-transformers + BGE RAG 能力
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+
+# 再安装其余后端依赖（sentence-transformers 将直接复用上方已安装的 CPU 版 torch）
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
