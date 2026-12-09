@@ -11,7 +11,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker image verification).
+> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker Compose full-stack smoke test).
 
 [流程演示](#-真实-ai-预约完整流程演示约-30-秒) · [核心功能](#-核心功能与用户流程) · [快速启动](#-快速启动) · [界面截图](#-更多真实界面截图) · [测试与 CI](#-自动化测试与-ci) · [系统架构](#-系统架构与关键工程实现) · [学习资料](#-随仓开源的学习与面试资料)
 
@@ -42,7 +42,7 @@
 > **大模型 API Key 与模型下载说明（必读）：**
 > - **不填写 `LLM_API_KEY` 也能正常使用**：登录注册、个人中心、用户/实验室/设备管理、预约提交与冲突检测、取消/审核、首页看板等**全部传统业务功能均不依赖大模型 Key**。
 > - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
-> - **首次 RAG 向量模型下载**：首次调用知识库检索或预热时，需要联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB），之后缓存在 `HF_HOME` 目录中离线复用。
+> - **首次 RAG 向量模型下载**：后端启动后会在后台异步预热（不阻塞 `/api/health` 与传统预约登录），首次加载需联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB）并缓存至 `HF_HOME` 离线复用；如在离线或 CI 环境运行，可设 `RAG_WARMUP_ON_STARTUP=false` 延迟到首次检索时加载。
 
 ### 方式一：Docker Compose 一键启动（推荐）
 
@@ -132,7 +132,7 @@ npm run dev
 本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)，每次推送到 `main` 或发起 PR 时自动并行执行 3 个检查（见顶部实时 CI 徽章）：
 1. **Backend pytest (MySQL 8.0)**：拉起 MySQL 8.0 容器，初始化演示数据并运行 10 项核心后端测试（`pytest -v -m "not rag"`）；
 2. **Frontend Vite Build**：在 Node.js 22 下执行 `npm ci && npm run build`；
-3. **Docker Compose & Image Build**：校验 `docker compose config --quiet`，并使用 Buildx 验证 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像可正常构建（`push: false`，不推送镜像仓库）。
+3. **Docker Compose & Full-Stack Smoke**：校验 `docker compose config --quiet`，使用 Buildx 构建 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像（`push: false`），并实际启动 MySQL 8.0 + FastAPI + Vue/Nginx 全栈（无大模型 Key、`RAG_WARMUP_ON_STARTUP=false`）端到端验证 `/api/health`、前端首页、经 Nginx 登录演示账号 `student`、查询实验室、提交预约与取消预约闭环。
 
 本地复现命令：
 
@@ -216,7 +216,7 @@ sequenceDiagram
 
 ```text
 smart-lab-booking-agent/
-├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Docker 校验与镜像构建）
+├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Docker Compose 全栈冒烟）
 ├── docker-compose.yml           # MySQL + FastAPI + Vue/Nginx 一键编排
 ├── backend/
 │   ├── app/                     # FastAPI 分层源码（api / schemas / services / models / dependencies / common / utils）
