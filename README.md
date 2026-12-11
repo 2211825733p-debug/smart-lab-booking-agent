@@ -10,6 +10,7 @@
 [![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)](https://langchain-ai.github.io/langgraph/)
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1)
 
 > **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker Compose full-stack smoke test).
 
@@ -44,7 +45,22 @@
 > - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
 > - **首次 RAG 向量模型下载**：后端启动后会在后台异步预热（不阻塞 `/api/health` 与传统预约登录），首次加载需联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB）并缓存至 `HF_HOME` 离线复用；如在离线或 CI 环境运行，可设 `RAG_WARMUP_ON_STARTUP=false` 延迟到首次检索时加载。
 
-### 方式一：Docker Compose 一键启动（推荐）
+### 方式一：GitHub Codespaces 云端零安装试跑（免本机配环境）
+
+> 💡 使用**访客自己 GitHub 账号的免费云端额度**在浏览器中一键拉起整套项目，不占用作者服务器，也不会暴露作者 API Key。
+
+点击下方按钮创建 Codespace 后，容器会自动执行 [`.devcontainer/start.sh`](.devcontainer/start.sh) 拉起全栈，并在就绪后自动弹出 **5173 端口** 前端页面（登录演示账号 `admin / admin123` 或 `student / 123456`）：
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1)
+
+如需在 Codespaces 内体验 AI 对话，打开底部终端注入你自己的 Key 并刷新后端容器即可：
+
+```bash
+export LLM_API_KEY="sk-your-key"
+docker compose up -d backend
+```
+
+### 方式二：Docker Compose 一键启动（推荐本机运行）
 
 无需本地安装 Python、Node 或 MySQL，一条命令拉起 MySQL 8.0 + FastAPI + Vue/Nginx（首次启动自动建库并写入演示账号与示例实验室/设备）：
 
@@ -66,7 +82,7 @@ docker compose up -d --build
 - 后端 Swagger 文档：`http://127.0.0.1:8000/docs`
 - 数据库探活接口：`http://127.0.0.1:8000/api/health`
 
-### 方式二：本地开发环境启动
+### 方式三：本地开发环境启动
 
 环境要求：**Python 3.12+**、**Node.js 22+**、**MySQL 5.7 / 8.0**（新建空库 `lab_agent`，字符集 `utf8mb4`）。
 
