@@ -57,7 +57,7 @@ test('saving a streamed draft preserves a reservation submitted during the strea
   let manualBooking
   let card
   await chat(`帮我预约 ${date} 09:00-10:00 的物理实验室`, (event) => {
-    if (event.type === 'tool_start' && event.name === 'prepare_lab_reservation') {
+    if (event.type === 'tool_start' && event.name === 'list_open_labs') {
       manualBooking = createManualReservation(date)
     }
     if (event.type === 'action_confirm') card = event
@@ -82,10 +82,10 @@ test('a cancellation card follows the requested ID and expires after five minute
     if (event.type === 'action_confirm') card = event
   })
 
-  assert.equal(card.summary.title, '确认取消预约 #1')
-  assert.equal(card.expires_in, 300)
   const db = readDatabase()
   assert.equal(db.pendingActions[card.action_id].payload.reservation_id, 1)
+  assert.equal(card.summary.title, '确认取消预约 #1')
+  assert.equal(card.expires_in, 300)
   db.pendingActions[card.action_id].expires_at = Date.now() - 1
   localStorage.setItem(storageKey, JSON.stringify(db))
 
