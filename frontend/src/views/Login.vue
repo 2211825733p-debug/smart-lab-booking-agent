@@ -8,8 +8,38 @@
     <!-- 白色居中登录卡片 -->
     <div class="login-box">
       <h1 style="font-size: 28px">实验室预约系统</h1>
-      <div style="margin-top: 8px; margin-bottom: 30px; color: #909399">
+      <div style="margin-top: 8px; margin-bottom: 20px; color: #909399">
         基于 Agent 的智能预约系统
+      </div>
+
+      <!-- 仅在 GitHub Pages 纯前端演示构建（VITE_DEMO_MODE=true）显示演示提示与一键登录按钮 -->
+      <el-alert
+        v-if="isDemoMode"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 18px; text-align: left"
+        title="GitHub Pages 纯前端交互演示版"
+        description="所有增删改查保存在你自己的浏览器 localStorage 中，无需配置数据库或大模型 Key 即可完整体验。"
+      />
+      <div v-if="isDemoMode" style="display: flex; gap: 10px; margin-bottom: 18px">
+        <el-button
+          style="flex: 1"
+          type="success"
+          plain
+          :loading="loadingValue"
+          @click="quickDemoLogin('student')"
+        >
+          一键体验学生端
+        </el-button>
+        <el-button
+          style="flex: 1"
+          type="warning"
+          plain
+          :loading="loadingValue"
+          @click="quickDemoLogin('admin')"
+        >
+          一键体验管理员端
+        </el-button>
       </div>
 
       <!--
@@ -88,6 +118,8 @@ import { useUser } from '@/utils/user'
 
 const router = useRouter()
 const { saveLoginData } = useUser()
+// 是否处于 GitHub Pages 纯前端交互演示模式
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 
 // 表单组件引用与提交按钮加载态
 const formRef = ref()
@@ -140,6 +172,13 @@ const login = async () => {
     // 无论成功还是失败，最后都恢复按钮可点击状态
     loadingValue.value = false
   }
+}
+
+/** 演示模式专用：一键填充预设账号并登录（student 或 admin） */
+const quickDemoLogin = async (role) => {
+  form.username = role === 'admin' ? 'admin' : 'student'
+  form.password = role === 'admin' ? 'admin123' : '123456'
+  await login()
 }
 </script>
 

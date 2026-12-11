@@ -7,7 +7,25 @@
 -->
 <template>
   <div>
-    <el-container style="min-height: 100vh">
+    <!-- 仅在 GitHub Pages 纯前端演示构建（VITE_DEMO_MODE=true）下显示顶部透明说明条与重置按钮 -->
+    <div v-if="isDemoMode" class="demo-banner">
+      <span>
+        🧪 当前为 <strong>GitHub Pages 在线交互演示版</strong>（数据保存在当前浏览器
+        <code>localStorage</code>，AI 助手由本地规则模拟 SSE 与确认卡片）；完整 MySQL 并发锁与真实大模型部署请见
+        <a
+          href="https://github.com/2211825733p-debug/smart-lab-booking-agent"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub 仓库
+        </a>
+      </span>
+      <el-button size="small" type="warning" plain @click="handleResetDemo">
+        重置示例数据
+      </el-button>
+    </div>
+
+    <el-container :style="{ minHeight: isDemoMode ? 'calc(100vh - 38px)' : '100vh' }">
       <!-- 顶部导航栏 -->
       <el-header
         style="
@@ -113,6 +131,17 @@ const route = useRoute()
 const router = useRouter()
 // 引入全局响应式登录用户状态，登录/改资料/退登时顶部栏会自动同步更新
 const { userInfo, clearLoginData } = useUser()
+// 是否处于 GitHub Pages 纯前端交互演示模式
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
+
+/** 重置演示模式下的浏览器 localStorage 数据库并刷新页面 */
+const handleResetDemo = async () => {
+  if (!isDemoMode) return
+  const { resetDemoDatabase } = await import('@/demo/mockServer')
+  resetDemoDatabase()
+  ElMessage.success('演示数据已恢复为初始状态')
+  window.location.reload()
+}
 
 /**
  * 处理右上角用户下拉菜单点击事件
@@ -136,3 +165,25 @@ const handleCommand = async (command) => {
   }
 }
 </script>
+
+<style scoped>
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 18px;
+  min-height: 38px;
+  box-sizing: border-box;
+  background-color: #fff7e6;
+  border-bottom: 1px solid #ffd591;
+  color: #873800;
+  font-size: 13px;
+}
+
+.demo-banner a {
+  color: #1677ff;
+  font-weight: 500;
+  text-decoration: underline;
+}
+</style>

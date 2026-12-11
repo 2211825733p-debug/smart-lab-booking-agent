@@ -5,6 +5,7 @@
 **基于 FastAPI + LangGraph + ChromaDB RAG + Vue 3 的全栈 AI 智能实验室预约与管理系统**
 
 [![CI](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml)
+[![GitHub Pages](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/pages.yml/badge.svg)](https://2211825733p-debug.github.io/smart-lab-booking-agent/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)](https://langchain-ai.github.io/langgraph/)
@@ -12,7 +13,10 @@
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1)
 
-> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker Compose full-stack smoke test).
+> **🌐 在线演示网站（1 秒免安装直达体验）：[https://2211825733p-debug.github.io/smart-lab-booking-agent/](https://2211825733p-debug.github.io/smart-lab-booking-agent/)**  
+> 支持学生/管理员一键登录、预约提交与冲突拦截、审批流与 AI 确认卡片演示（基于浏览器 `localStorage` 沙盒）；完整 MySQL 并发锁与真实大模型部署请见下方 [快速启动](#-快速启动)。
+
+> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker Compose full-stack smoke test). Live frontend interactive preview available via GitHub Pages.
 
 [流程演示](#-真实-ai-预约完整流程演示约-30-秒) · [核心功能](#-核心功能与用户流程) · [快速启动](#-快速启动) · [界面截图](#-更多真实界面截图) · [测试与 CI](#-自动化测试与-ci) · [系统架构](#-系统架构与关键工程实现) · [学习资料](#-随仓开源的学习与面试资料)
 
@@ -45,7 +49,14 @@
 > - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
 > - **首次 RAG 向量模型下载**：后端启动后会在后台异步预热（不阻塞 `/api/health` 与传统预约登录），首次加载需联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB）并缓存至 `HF_HOME` 离线复用；如在离线或 CI 环境运行，可设 `RAG_WARMUP_ON_STARTUP=false` 延迟到首次检索时加载。
 
-### 方式一：GitHub Codespaces 云端零安装试跑（免本机配环境）
+### 方式零：GitHub Pages 在线演示网站（推荐访客 1 秒体验界面与流程）
+
+无需注册登录 GitHub、无需等待容器启动，点击链接即可直接在浏览器体验全部界面、权限切换、时段冲突检测、预约审核与模拟 AI 对话确认卡片：
+
+- **🌐 立即访问：[https://2211825733p-debug.github.io/smart-lab-booking-agent/](https://2211825733p-debug.github.io/smart-lab-booking-agent/)**
+- **演示说明**：该站点通过 GitHub Pages 托管纯前端交互演示包（数据存放在访客自己浏览器的 `localStorage`，顶部可一键「重置示例数据」）；如需体验真实的 MySQL 行锁并发控制、真实大模型调用与 ChromaDB RAG 检索，请使用下方 Codespaces 或 Docker Compose。
+
+### 方式一：GitHub Codespaces 云端零安装试跑（免本机配环境，真实全栈）
 
 > 💡 使用**访客自己 GitHub 账号的免费云端额度**在浏览器中一键拉起整套项目，不占用作者服务器，也不会暴露作者 API Key。
 

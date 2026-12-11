@@ -86,6 +86,17 @@ export async function aiChatStreamApi(messages, { onEvent, signal } = {}) {
   const baseUrl = import.meta.env.VITE_API_BASE_URL || ''
   const token = getToken()
 
+  // GitHub Pages 纯前端交互演示模式：拦截流式对话，改走浏览器本地 SSE 模拟器（不请求真实后端或大模型 API）
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    const { handleDemoChatStream } = await import('@/demo/mockServer')
+    await handleDemoChatStream(messages, {
+      onEvent,
+      signal,
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+    return
+  }
+
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream'

@@ -1,0 +1,1086 @@
+/**
+ * GitHub Pages 纯前端在线演示模式虚拟后端（仅在 VITE_DEMO_MODE=true 时按需加载）
+ *
+ * 设计目的：
+ * 1. 让访客无需安装 Docker / Python / MySQL，也不消耗作者任何服务器与大模型 API 额度，
+ *    点开 GitHub Pages 链接即可在浏览器完整体验全部前后端交互流程。
+ * 2. 所有增删改查数据保存在当前访客浏览器的 localStorage（按键隔离），刷新不丢、访客间互不污染。
+ * 3. 与真实 FastAPI 后端保持一致的 { code, message, data } 返回结构、预约半开区间冲突检测、
+ *    管理员单向审核状态机，以及 AI 写操作二次确认卡片交互逻辑。
+ */
+
+const STORAGE_KEY = 'smart_lab_booking_demo_db_v1'
+
+/** 格式化本地日期（YYYY-MM-DD） */
+function formatDateOffset(offsetDays = 0) {
+  const d = new Date()
+  d.setDate(d.getDate() + offsetDays)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+/** 格式化当前时间戳，匹配后端 ISO 字段给 formatDateTime 解析 */
+function nowIso() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/** 生成初始演示数据库（与 init_admin.py + init_demo_data.py 保持一致） */
+function createSeedDatabase() {
+  const tomorrow = formatDateOffset(1)
+  const dayAfter = formatDateOffset(2)
+  const created = nowIso()
+
+  return {
+    nextUserId: 3,
+    nextLabId: 4,
+    nextEquipmentId: 7,
+    nextReservationId: 3,
+    pendingActions: {},
+    users: [
+      {
+        id: 1,
+        username: 'admin',
+        password: '123456_placeholder_overridden_below',
+        name: '管理员',
+        role: 'admin',
+        email: 'admin@lab-demo.local',
+        phone: '13800000001',
+        avatar: '',
+        status: 1,
+        token_version: 1
+      },
+      {
+        id: 2,
+        username: 'student',
+        password: '123456_placeholder_overridden_below',
+        name: '测试学生',
+        role: 'student',
+        email: 'student@lab-demo.local',
+        phone: '13800000002',
+        avatar: '',
+        status: 1,
+        token_version: 1
+      }
+    ].map((u) => ({
+      ...u,
+      password: u.username === 'admin' ? 'admin123' : '123456'
+    })),
+    labs: [
+      {
+        id: 1,
+        name: '计算机实验室',
+        location: '信息楼 A301',
+        capacity: 40,
+        open_time: '08:00',
+        close_time: '21:00',
+        img: '',
+        description: '配备高性能 GPU 工作站与深度学习实验环境，适合 AI 算法与软件工程实验。',
+        status: 1
+      },
+      {
+        id: 2,
+        name: '化学实验室',
+        location: '理学楼 B205',
+        capacity: 24,
+        open_time: '08:30',
+        close_time: '18:00',
+        img: '',
+        description: '基础有机与分析化学实验空间，进入须穿实验服并佩戴护目镜。',
+        status: 1
+      },
+      {
+        id: 3,
+        name: '物理实验室',
+        location: '实验楼 C102',
+        capacity: 30,
+        open_time: '08:00',
+        close_time: '20:00',
+        img: '',
+        description: '光学、电磁学与精密测量综合实验室，配备高精度数字示波器与显微观测仪。',
+        status: 1
+      }
+    ],
+    equipments: [
+      {
+        id: 1,
+        lab_id: 1,
+        name: '高性能 GPU 工作站',
+        spec: 'RTX 4090 / 64GB RAM',
+        quantity: 4,
+        status: 1,
+        img: '',
+        description: '支持本地大模型推理与深度学习训练'
+      },
+      {
+        id: 2,
+        lab_id: 1,
+        name: '树莓派物联网套件',
+        spec: 'Raspberry Pi 5 8GB',
+        quantity: 10,
+        status: 1,
+        img: '',
+        description: '用于嵌入式与边缘计算课程实验'
+      },
+      {
+        id: 3,
+        lab_id: 2,
+        name: '紫外可见分光光度计',
+        spec: 'UV-2600i',
+        quantity: 2,
+        status: 1,
+        img: '',
+        description: '用于溶液吸光度与浓度定量分析'
+      },
+      {
+        id: 4,
+        lab_id: 2,
+        name: '精密分析天平',
+        spec: '万分之一 0.1mg',
+        quantity: 5,
+        status: 1,
+        img: '',
+        description: '使用前需调平并关闭防风罩'
+      },
+      {
+        id: 5,
+        lab_id: 3,
+        name: '电子显微镜',
+        spec: 'JSM-7900F',
+        quantity: 1,
+        status: 1,
+        img: '',
+        description: '使用前先检查镜头和样品台，结束后填写使用登记'
+      },
+      {
+        id: 6,
+        lab_id: 3,
+        name: '数字存储示波器',
+        spec: 'DSOX1204G 200MHz',
+        quantity: 6,
+        status: 1,
+        img: '',
+        description: '四通道高速波形采集与信号分析'
+      }
+    ],
+    reservations: [
+      {
+        id: 1,
+        user_id: 2,
+        lab_id: 2,
+        equipment_id: null,
+        date: dayAfter,
+        start_time: '14:00',
+        end_time: '16:00',
+        remark: '分析化学滴定实验（示例待审核预约）',
+        status: 0,
+        create_time: created
+      },
+      {
+        id: 2,
+        user_id: 2,
+        lab_id: 3,
+        equipment_id: 5,
+        date: tomorrow,
+        start_time: '14:00',
+        end_time: '15:30',
+        remark: '材料表面形貌电镜观测（示例已通过预约）',
+        status: 1,
+        create_time: created
+      }
+    ]
+  }
+}
+
+/** 读取演示数据库（如损坏或首次访问则自动重建种子数据） */
+function loadDb() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.labs)) {
+        if (!parsed.pendingActions) parsed.pendingActions = {}
+        return parsed
+      }
+    }
+  } catch {
+    // 忽略解析异常，回退初始化
+  }
+  const seed = createSeedDatabase()
+  saveDb(seed)
+  return seed
+}
+
+function saveDb(db) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(db))
+}
+
+/** 一键重置演示数据，供顶部横幅按钮调用 */
+export function resetDemoDatabase() {
+  const seed = createSeedDatabase()
+  saveDb(seed)
+  return seed
+}
+
+/** 构造前端展示用脱敏用户对象 */
+function sanitizeUser(u) {
+  return {
+    id: u.id,
+    username: u.username,
+    name: u.name,
+    role: u.role,
+    email: u.email || '',
+    phone: u.phone || '',
+    avatar: u.avatar || '',
+    status: u.status
+  }
+}
+
+/** 解析预约展示对象（模拟三表 joinedload 补全中文名称） */
+function enrichReservation(db, r) {
+  const user = db.users.find((u) => u.id === r.user_id)
+  const lab = db.labs.find((l) => l.id === r.lab_id)
+  const eq = r.equipment_id ? db.equipments.find((e) => e.id === r.equipment_id) : null
+  return {
+    ...r,
+    user_name: user?.name || '未知用户',
+    lab_name: lab?.name || '未知实验室',
+    equipment_name: eq?.name || null,
+    type: r.equipment_id ? '设备' : '实验室'
+  }
+}
+
+/** 统一构造成功 / 失败响应（与 FastAPI 后端 Response 格式一致） */
+function ok(data = null, message = '操作成功') {
+  return { status: 200, data: { code: 200, message, data } }
+}
+
+function fail(message, code = 400, httpStatus = 200) {
+  return { status: httpStatus, data: { code, message, data: null } }
+}
+
+/** 解析演示 Token 并校验会话版本号（模拟真实 token_version 撤销机制） */
+function authenticate(db, headers = {}) {
+  const authHeader = headers.Authorization || headers.authorization || ''
+  if (!authHeader.startsWith('Bearer ')) {
+    return null
+  }
+  const token = authHeader.slice(7).trim()
+  const match = /^demo-(\d+)-(\d+)$/.exec(token)
+  if (!match) return null
+
+  const userId = Number(match[1])
+  const tv = Number(match[2])
+  const user = db.users.find((u) => u.id === userId)
+  if (!user || user.status !== 1 || user.token_version !== tv) {
+    return null
+  }
+  return user
+}
+
+function makeToken(user) {
+  return `demo-${user.id}-${user.token_version}`
+}
+
+/** 预约创建前的全部合法性与半开区间互斥检查（与 reservation_service.py 一致） */
+function validateAndCreateReservation(db, currentUser, payload, commit = true) {
+  const labId = Number(payload.lab_id)
+  const equipmentId = payload.equipment_id ? Number(payload.equipment_id) : null
+  const date = (payload.date || '').trim()
+  const startTime = (payload.start_time || '').trim()
+  const endTime = (payload.end_time || '').trim()
+  const remark = (payload.remark || '').trim() || null
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: '预约日期格式应为 YYYY-MM-DD' }
+  if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime)) {
+    return { error: '预约时段格式应为 HH:MM' }
+  }
+  if (startTime >= endTime) return { error: '结束时间必须晚于开始时间' }
+
+  const today = formatDateOffset(0)
+  const now = new Date()
+  const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  if (date < today || (date === today && startTime < nowHHMM)) {
+    return { error: '不能预约已经过去的日期或时段' }
+  }
+
+  const lab = db.labs.find((l) => l.id === labId)
+  if (!lab) return { error: '目标实验室不存在', code: 404 }
+  if (lab.status !== 1) return { error: `实验室「${lab.name}」当前未开放预约` }
+  if (startTime < lab.open_time || endTime > lab.close_time) {
+    return { error: `预约时段须在实验室开放时间 ${lab.open_time}~${lab.close_time} 之内` }
+  }
+
+  let equipment = null
+  if (equipmentId) {
+    equipment = db.equipments.find((e) => e.id === equipmentId)
+    if (!equipment || equipment.lab_id !== lab.id) {
+      return { error: '所选设备不存在或不属于该实验室', code: 404 }
+    }
+    if (equipment.status !== 1) return { error: `设备「${equipment.name}」当前维修中，暂不可预约` }
+  }
+
+  // 半开区间 [s1, e1) 与 [s2, e2) 冲突判定 + 整间/设备交叉互斥
+  const conflict = db.reservations.find((r) => {
+    if (![0, 1].includes(r.status)) return false
+    if (r.lab_id !== lab.id || r.date !== date) return false
+    const timeOverlap = r.start_time < endTime && r.end_time > startTime
+    if (!timeOverlap) return false
+    if (!equipmentId) return true // 约整间时：同实验室任意整间或设备预约均互斥
+    return r.equipment_id === null || r.equipment_id === equipmentId // 约设备时：整间或同设备均互斥
+  })
+
+  if (conflict) {
+    return {
+      error: `时段冲突：该时间段内「${lab.name}」已被编号 #${conflict.id} 预约（${conflict.start_time}~${conflict.end_time}）`,
+      code: 409
+    }
+  }
+
+  if (!commit) {
+    return { lab, equipment, date, startTime, endTime, remark }
+  }
+
+  const record = {
+    id: db.nextReservationId++,
+    user_id: currentUser.id,
+    lab_id: lab.id,
+    equipment_id: equipmentId,
+    date,
+    start_time: startTime,
+    end_time: endTime,
+    remark,
+    status: 0,
+    create_time: nowIso()
+  }
+  db.reservations.push(record)
+  saveDb(db)
+  return { record: enrichReservation(db, record) }
+}
+
+/** 分页切片辅助函数 */
+function paginate(list, page = 1, pageSize = 10) {
+  const p = Math.max(1, Number(page) || 1)
+  const ps = Math.max(1, Number(pageSize) || 10)
+  const start = (p - 1) * ps
+  return {
+    list: list.slice(start, start + ps),
+    total: list.length
+  }
+}
+
+/** 解析 Axios config 中的 body（可能为对象、JSON 字符串或 FormData） */
+function parseBody(raw) {
+  if (!raw) return {}
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return {}
+    }
+  }
+  return raw
+}
+
+/**
+ * 处理所有发往 /api/* 的 Axios 请求（Axios 自定义 adapter 调用）
+ */
+export async function handleDemoAxiosRequest(config) {
+  const method = (config.method || 'get').toLowerCase()
+  const rawUrl = (config.url || '').split('?')[0]
+  const params = config.params || {}
+  const body = parseBody(config.data)
+  const db = loadDb()
+
+  // 1. 公开认证接口
+  if (method === 'post' && rawUrl === '/api/auth/login') {
+    const username = (body.username || '').trim()
+    const password = body.password || ''
+    const user = db.users.find((u) => u.username === username)
+    if (!user || user.password !== password) {
+      return fail('账号或密码错误（演示账号：admin/admin123 或 student/123456）', 400)
+    }
+    if (user.status !== 1) {
+      return fail('该账号已被管理员禁用', 403)
+    }
+    return ok({ token: makeToken(user), user: sanitizeUser(user) }, '登录成功（在线体验模式）')
+  }
+
+  if (method === 'post' && rawUrl === '/api/auth/register') {
+    const username = (body.username || '').trim()
+    const password = body.password || ''
+    if (!username || username.length < 2) return fail('账号长度至少 2 个字符', 422)
+    if (!password || password.length < 6) return fail('密码长度至少 6 位', 422)
+    if (db.users.some((u) => u.username === username)) return fail('该账号已被注册', 400)
+
+    const newUser = {
+      id: db.nextUserId++,
+      username,
+      password,
+      name: (body.name || username).trim(),
+      role: 'student',
+      email: '',
+      phone: '',
+      avatar: '',
+      status: 1,
+      token_version: 1
+    }
+    db.users.push(newUser)
+    saveDb(db)
+    return ok(sanitizeUser(newUser), '注册成功，请登录')
+  }
+
+  // 以下接口全部需要登录鉴权
+  const currentUser = authenticate(db, config.headers)
+  if (!currentUser) {
+    return fail('登录已失效，请重新登录', 401, 401)
+  }
+
+  if (method === 'post' && rawUrl === '/api/auth/logout') {
+    currentUser.token_version += 1
+    saveDb(db)
+    return ok(null, '已退出登录')
+  }
+
+  // 2. 首页统计看板
+  if (method === 'get' && rawUrl === '/api/dashboard/stats') {
+    const isAdmin = currentUser.role === 'admin'
+    const scopedRes = isAdmin
+      ? db.reservations
+      : db.reservations.filter((r) => r.user_id === currentUser.id)
+    const recent = [...scopedRes]
+      .sort((a, b) => b.id - a.id)
+      .slice(0, 5)
+      .map((r) => enrichReservation(db, r))
+
+    return ok({
+      role: currentUser.role,
+      open_lab_count: db.labs.filter((l) => l.status === 1).length,
+      total_lab_count: db.labs.length,
+      normal_equipment_count: db.equipments.filter((e) => e.status === 1).length,
+      total_equipment_count: db.equipments.length,
+      pending_reservation_count: scopedRes.filter((r) => r.status === 0).length,
+      approved_reservation_count: scopedRes.filter((r) => r.status === 1).length,
+      total_reservation_count: scopedRes.length,
+      user_count: isAdmin ? db.users.length : null,
+      ai_configured: true,
+      recent_reservations: recent
+    })
+  }
+
+  // 3. 个人中心
+  if (method === 'get' && rawUrl === '/api/user/me') {
+    return ok(sanitizeUser(currentUser))
+  }
+
+  if (method === 'put' && rawUrl === '/api/user/me') {
+    if (body.name !== undefined) currentUser.name = String(body.name).trim() || currentUser.name
+    if (body.email !== undefined) currentUser.email = body.email
+    if (body.phone !== undefined) currentUser.phone = body.phone
+    if (body.avatar !== undefined) currentUser.avatar = body.avatar
+    saveDb(db)
+    return ok(sanitizeUser(currentUser), '个人资料已更新')
+  }
+
+  if (method === 'put' && rawUrl === '/api/user/password') {
+    if (body.old_password !== currentUser.password) return fail('原密码输入有误', 400)
+    if (!body.new_password || body.new_password.length < 6) return fail('新密码至少 6 位', 422)
+    currentUser.password = body.new_password
+    currentUser.token_version += 1
+    saveDb(db)
+    return ok(null, '密码修改成功，请重新登录')
+  }
+
+  // 4. 文件上传（纯前端转 DataURL，支持本地即时预览）
+  if (method === 'post' && rawUrl === '/api/files/upload' && config.data instanceof FormData) {
+    const file = config.data.get('file')
+    if (!file) return fail('未检测到上传文件', 400)
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(new Error('文件读取失败'))
+      reader.readAsDataURL(file)
+    })
+    return ok({ url: dataUrl, filename: file.name || 'demo-image.png' }, '图片已加载（本地浏览器预览）')
+  }
+
+  // 5. 实验室管理与查询
+  if (method === 'get' && rawUrl === '/api/lab/list') {
+    const kw = (params.keywords || '').trim().toLowerCase()
+    const statusFilter =
+      params.status !== undefined && params.status !== null && params.status !== ''
+        ? Number(params.status)
+        : null
+    const filtered = db.labs
+      .filter((l) => {
+        if (statusFilter !== null && l.status !== statusFilter) return false
+        if (
+          kw &&
+          !l.name.toLowerCase().includes(kw) &&
+          !(l.location || '').toLowerCase().includes(kw)
+        ) {
+          return false
+        }
+        return true
+      })
+      .sort((a, b) => b.id - a.id)
+    return ok(paginate(filtered, params.page, params.page_size))
+  }
+
+  const labDetailMatch = /^\/api\/lab\/(\d+)$/.exec(rawUrl)
+  if (labDetailMatch && method === 'get') {
+    const lab = db.labs.find((l) => l.id === Number(labDetailMatch[1]))
+    return lab ? ok(lab) : fail('实验室不存在', 404)
+  }
+
+  if (rawUrl === '/api/lab' && method === 'post') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可新增实验室', 403, 403)
+    const name = (body.name || '').trim()
+    if (!name) return fail('实验室名称不能为空', 422)
+    if (db.labs.some((l) => l.name === name)) return fail('实验室名称已存在', 400)
+    const lab = {
+      id: db.nextLabId++,
+      name,
+      location: body.location || '',
+      capacity: Number(body.capacity) || 30,
+      open_time: body.open_time || '08:00',
+      close_time: body.close_time || '21:00',
+      img: body.img || '',
+      description: body.description || '',
+      status: body.status ?? 1
+    }
+    db.labs.push(lab)
+    saveDb(db)
+    return ok(lab, '新增实验室成功')
+  }
+
+  if (labDetailMatch && method === 'put') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可更新实验室', 403, 403)
+    const lab = db.labs.find((l) => l.id === Number(labDetailMatch[1]))
+    if (!lab) return fail('实验室不存在', 404)
+    const targetStatus = body.status ?? lab.status
+    const nextOpen = body.open_time ?? lab.open_time
+    const nextClose = body.close_time ?? lab.close_time
+    const today = formatDateOffset(0)
+    const hasActive = db.reservations.some(
+      (r) => r.lab_id === lab.id && [0, 1].includes(r.status) && r.date >= today
+    )
+    if (targetStatus === 0 && hasActive) {
+      return fail('该实验室存在未完成的有效预约，暂不允许关闭', 409)
+    }
+    if (hasActive) {
+      const outOfRange = db.reservations.some(
+        (r) =>
+          r.lab_id === lab.id &&
+          [0, 1].includes(r.status) &&
+          r.date >= today &&
+          (r.start_time < nextOpen || r.end_time > nextClose)
+      )
+      if (outOfRange) return fail('缩窄开放时段与现有有效预约冲突，请先处理相关预约', 409)
+    }
+    Object.assign(lab, {
+      name: body.name ?? lab.name,
+      location: body.location ?? lab.location,
+      capacity: body.capacity ?? lab.capacity,
+      open_time: nextOpen,
+      close_time: nextClose,
+      img: body.img ?? lab.img,
+      description: body.description ?? lab.description,
+      status: targetStatus
+    })
+    saveDb(db)
+    return ok(lab, '更新实验室成功')
+  }
+
+  if (labDetailMatch && method === 'delete') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可删除实验室', 403, 403)
+    const id = Number(labDetailMatch[1])
+    if (db.equipments.some((e) => e.lab_id === id)) return fail('请先删除或迁移该实验室下属设备', 400)
+    if (db.reservations.some((r) => r.lab_id === id && [0, 1].includes(r.status))) {
+      return fail('存在有效预约记录，无法删除该实验室', 400)
+    }
+    db.labs = db.labs.filter((l) => l.id !== id)
+    saveDb(db)
+    return ok(null, '删除实验室成功')
+  }
+
+  // 6. 设备管理与查询
+  if (method === 'get' && rawUrl === '/api/equipment/list') {
+    const kw = (params.keywords || '').trim().toLowerCase()
+    const labFilter = params.lab_id ? Number(params.lab_id) : null
+    const statusFilter =
+      params.status !== undefined && params.status !== null && params.status !== ''
+        ? Number(params.status)
+        : null
+    const filtered = db.equipments
+      .filter((e) => {
+        if (labFilter && e.lab_id !== labFilter) return false
+        if (statusFilter !== null && e.status !== statusFilter) return false
+        if (kw && !e.name.toLowerCase().includes(kw) && !(e.spec || '').toLowerCase().includes(kw)) {
+          return false
+        }
+        return true
+      })
+      .sort((a, b) => b.id - a.id)
+      .map((e) => ({
+        ...e,
+        lab_name: db.labs.find((l) => l.id === e.lab_id)?.name || '未知实验室'
+      }))
+    return ok(paginate(filtered, params.page, params.page_size))
+  }
+
+  if (rawUrl === '/api/equipment' && method === 'post') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可新增设备', 403, 403)
+    const eq = {
+      id: db.nextEquipmentId++,
+      lab_id: Number(body.lab_id),
+      name: (body.name || '').trim(),
+      spec: body.spec || '',
+      quantity: Number(body.quantity) || 1,
+      status: body.status ?? 1,
+      img: body.img || '',
+      description: body.description || ''
+    }
+    db.equipments.push(eq)
+    saveDb(db)
+    return ok(eq, '新增设备成功')
+  }
+
+  const eqDetailMatch = /^\/api\/equipment\/(\d+)$/.exec(rawUrl)
+  if (eqDetailMatch && method === 'put') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可更新设备', 403, 403)
+    const eq = db.equipments.find((e) => e.id === Number(eqDetailMatch[1]))
+    if (!eq) return fail('设备不存在', 404)
+    Object.assign(eq, {
+      lab_id: body.lab_id ?? eq.lab_id,
+      name: body.name ?? eq.name,
+      spec: body.spec ?? eq.spec,
+      quantity: body.quantity ?? eq.quantity,
+      status: body.status ?? eq.status,
+      img: body.img ?? eq.img,
+      description: body.description ?? eq.description
+    })
+    saveDb(db)
+    return ok(eq, '更新设备成功')
+  }
+
+  if (eqDetailMatch && method === 'delete') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可删除设备', 403, 403)
+    const id = Number(eqDetailMatch[1])
+    db.equipments = db.equipments.filter((e) => e.id !== id)
+    saveDb(db)
+    return ok(null, '删除设备成功')
+  }
+
+  // 7. 预约提交 / 列表 / 取消 / 审核
+  if (rawUrl === '/api/reservation/list' && method === 'get') {
+    const onlyMine = params.only_mine === true || params.only_mine === 'true'
+    const statusFilter =
+      params.status !== undefined && params.status !== null && params.status !== ''
+        ? Number(params.status)
+        : null
+    const labFilter = params.lab_id ? Number(params.lab_id) : null
+    const filtered = db.reservations
+      .filter((r) => {
+        if (currentUser.role !== 'admin' || onlyMine) {
+          if (r.user_id !== currentUser.id) return false
+        }
+        if (statusFilter !== null && r.status !== statusFilter) return false
+        if (labFilter && r.lab_id !== labFilter) return false
+        return true
+      })
+      .sort((a, b) => b.id - a.id)
+      .map((r) => enrichReservation(db, r))
+    return ok(paginate(filtered, params.page, params.page_size))
+  }
+
+  if (rawUrl === '/api/reservation' && method === 'post') {
+    const res = validateAndCreateReservation(db, currentUser, body, true)
+    if (res.error) return fail(res.error, res.code || 400)
+    return ok(res.record, '预约已提交，请等待管理员审核')
+  }
+
+  const cancelMatch = /^\/api\/reservation\/(\d+)\/cancel$/.exec(rawUrl)
+  if (cancelMatch && method === 'put') {
+    const rec = db.reservations.find((r) => r.id === Number(cancelMatch[1]))
+    if (!rec) return fail('预约记录不存在', 404)
+    if (rec.user_id !== currentUser.id) return fail('只能取消自己的预约', 403, 403)
+    if (rec.status !== 0) return fail('当前状态已不可取消', 400)
+    rec.status = 3
+    saveDb(db)
+    return ok(enrichReservation(db, rec), '预约已取消')
+  }
+
+  const auditMatch = /^\/api\/reservation\/(\d+)\/audit$/.exec(rawUrl)
+  if (auditMatch && method === 'put') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可审核预约', 403, 403)
+    const rec = db.reservations.find((r) => r.id === Number(auditMatch[1]))
+    if (!rec) return fail('预约记录不存在', 404)
+    if (rec.status !== 0) return fail('该预约已审核过，不允许重复变更状态', 400)
+    const targetStatus = Number(body.status)
+    if (![1, 2].includes(targetStatus)) return fail('非法审核状态', 422)
+    rec.status = targetStatus
+    saveDb(db)
+    return ok(enrichReservation(db, rec), targetStatus === 1 ? '审核已通过' : '已拒绝该预约申请')
+  }
+
+  // 8. 管理员用户管理 CRUD
+  if (rawUrl === '/api/user/admin-check' && method === 'get') {
+    return currentUser.role === 'admin' ? ok({ ok: true }) : fail('无权限', 403, 403)
+  }
+
+  if (rawUrl === '/api/user/list' && method === 'get') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可查看用户列表', 403, 403)
+    const kw = (params.keywords || '').trim().toLowerCase()
+    const filtered = db.users
+      .filter(
+        (u) =>
+          !kw ||
+          u.username.toLowerCase().includes(kw) ||
+          (u.name || '').toLowerCase().includes(kw)
+      )
+      .sort((a, b) => b.id - a.id)
+      .map(sanitizeUser)
+    return ok(paginate(filtered, params.page, params.page_size))
+  }
+
+  if (rawUrl === '/api/user' && method === 'post') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可新增用户', 403, 403)
+    const username = (body.username || '').trim()
+    if (!username) return fail('账号不能为空', 422)
+    if (db.users.some((u) => u.username === username)) return fail('账号已存在', 400)
+    const newUser = {
+      id: db.nextUserId++,
+      username,
+      password: body.password || '123456',
+      name: (body.name || username).trim(),
+      role: body.role === 'admin' ? 'admin' : 'student',
+      email: body.email || '',
+      phone: body.phone || '',
+      avatar: '',
+      status: body.status ?? 1,
+      token_version: 1
+    }
+    db.users.push(newUser)
+    saveDb(db)
+    return ok(sanitizeUser(newUser), '新增用户成功')
+  }
+
+  const userResetMatch = /^\/api\/user\/(\d+)\/reset-password$/.exec(rawUrl)
+  if (userResetMatch && method === 'put') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可重置密码', 403, 403)
+    const target = db.users.find((u) => u.id === Number(userResetMatch[1]))
+    if (!target) return fail('用户不存在', 404)
+    target.password = '123456'
+    target.token_version += 1
+    saveDb(db)
+    return ok(null, `已将 ${target.username} 的密码重置为 123456`)
+  }
+
+  const userDetailMatch = /^\/api\/user\/(\d+)$/.exec(rawUrl)
+  if (userDetailMatch && method === 'put') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可编辑用户', 403, 403)
+    const target = db.users.find((u) => u.id === Number(userDetailMatch[1]))
+    if (!target) return fail('用户不存在', 404)
+    if (target.id === currentUser.id && body.status === 0) {
+      return fail('不能禁用当前正在使用的管理员账号', 400)
+    }
+    Object.assign(target, {
+      name: body.name ?? target.name,
+      role: body.role ?? target.role,
+      email: body.email ?? target.email,
+      phone: body.phone ?? target.phone,
+      status: body.status ?? target.status
+    })
+    saveDb(db)
+    return ok(sanitizeUser(target), '更新用户成功')
+  }
+
+  if (userDetailMatch && method === 'delete') {
+    if (currentUser.role !== 'admin') return fail('仅管理员可删除用户', 403, 403)
+    const targetId = Number(userDetailMatch[1])
+    if (targetId === currentUser.id) return fail('不能删除当前登录账号', 400)
+    db.users = db.users.filter((u) => u.id !== targetId)
+    saveDb(db)
+    return ok(null, '删除用户成功')
+  }
+
+  // 9. AI 写操作一次性确认与放弃（与 action_confirm_service 语义完全一致）
+  const confirmMatch = /^\/api\/ai\/actions\/([^/]+)\/confirm$/.exec(rawUrl)
+  if (confirmMatch && method === 'post') {
+    const actionId = confirmMatch[1]
+    const action = db.pendingActions[actionId]
+    if (!action) return fail('确认单不存在、已过期或已被使用，请重新发起', 404)
+    if (action.user_id !== currentUser.id) return fail('无权确认他人待办操作', 403, 403)
+    delete db.pendingActions[actionId]
+
+    if (action.action_type === 'create_reservation') {
+      const res = validateAndCreateReservation(db, currentUser, action.payload, true)
+      if (res.error) {
+        saveDb(db)
+        return fail(res.error, res.code || 400)
+      }
+      return ok(
+        res.record,
+        `✅ 预约已正式提交（编号 #${res.record.id}），当前状态为「待审核」，可到「我的预约」查看`
+      )
+    }
+
+    if (action.action_type === 'cancel_reservation') {
+      const rec = db.reservations.find((r) => r.id === Number(action.payload.reservation_id))
+      if (!rec || rec.user_id !== currentUser.id || rec.status !== 0) {
+        saveDb(db)
+        return fail('预约状态已变化，当前不可取消', 400)
+      }
+      rec.status = 3
+      saveDb(db)
+      return ok(enrichReservation(db, rec), `✅ 预约 #${rec.id} 已成功取消`)
+    }
+    return fail('未知操作类型', 400)
+  }
+
+  const rejectMatch = /^\/api\/ai\/actions\/([^/]+)\/reject$/.exec(rawUrl)
+  if (rejectMatch && method === 'post') {
+    const actionId = rejectMatch[1]
+    const action = db.pendingActions[actionId]
+    if (!action) return fail('确认单不存在或已处理', 404)
+    if (action.user_id !== currentUser.id) return fail('无权操作他人草案', 403, 403)
+    delete db.pendingActions[actionId]
+    saveDb(db)
+    return ok(null, '已放弃该操作草案（数据库未写入）')
+  }
+
+  return fail(`演示模式暂未实现接口：${method.toUpperCase()} ${rawUrl}`, 404, 404)
+}
+
+/** 轻量延时工具，支持 AbortSignal 立即中断模拟 SSE 打字流 */
+function sleepWithSignal(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    function onAbort() {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** 按时间/关键词从用户问题中提取预约意图（演示版规则匹配） */
+function parseBookingIntent(db, prompt) {
+  const lab =
+    db.labs.find((l) => prompt.includes(l.name.replace('实验室', ''))) ||
+    db.labs.find((l) => l.status === 1) ||
+    db.labs[0]
+
+  const dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(prompt)
+  let date = formatDateOffset(1)
+  if (dateMatch) date = dateMatch[1]
+  else if (prompt.includes('后天')) date = formatDateOffset(2)
+  else if (prompt.includes('今天')) date = formatDateOffset(0)
+
+  const timeRangeMatch = /(\d{1,2}:\d{2})\s*[-~到至]\s*(\d{1,2}:\d{2})/.exec(prompt)
+  const padTime = (t) => (t.length === 4 ? `0${t}` : t)
+  const startTime = timeRangeMatch ? padTime(timeRangeMatch[1]) : '09:00'
+  const endTime = timeRangeMatch ? padTime(timeRangeMatch[2]) : '10:00'
+
+  const remarkMatch = /(?:备注|用途)[：:是写为 ]*([^\n，,。]+)/.exec(prompt)
+  const remark = remarkMatch ? remarkMatch[1].trim() : '在线演示预约实验'
+
+  return { lab, date, startTime, endTime, remark }
+}
+
+/**
+ * 纯前端演示模式 AI 流式对话（复刻 SSE 事件帧：status -> tool_start/tool_end -> action_confirm -> token -> done）
+ */
+export async function handleDemoChatStream(messages, { onEvent, signal, headers }) {
+  const db = loadDb()
+  const currentUser = authenticate(db, headers)
+  if (!currentUser) {
+    throw new Error('登录已失效，请重新登录')
+  }
+
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || ''
+  const q = lastUserMsg.trim()
+
+  onEvent?.({ type: 'status', message: '正在连接演示智能体（本地规则 + 浏览器存储模拟）...' })
+  await sleepWithSignal(220, signal)
+
+  const emitTool = async (name, label, preview) => {
+    onEvent?.({ type: 'tool_start', name, label })
+    await sleepWithSignal(360, signal)
+    onEvent?.({ type: 'tool_end', name, label, preview })
+    await sleepWithSignal(160, signal)
+  }
+
+  let replyText = ''
+
+  // 场景 A：发起取消预约
+  if (q.includes('取消') && q.includes('预约')) {
+    await emitTool('get_my_reservations', '查询我的预约', '正在检索待审核预约...')
+    const pending = db.reservations.filter(
+      (r) => r.user_id === currentUser.id && r.status === 0
+    )
+    if (pending.length === 0) {
+      replyText =
+        '你当前没有处于「待审核」状态的预约可取消。\n\n> 💡 这是 GitHub Pages 纯前端交互演示模式，你可以先让我替你生成一条预约草案并点击确认！'
+    } else {
+      const target = enrichReservation(db, pending[pending.length - 1])
+      const actionId = `demo-cancel-${Date.now()}`
+      db.pendingActions[actionId] = {
+        action_type: 'cancel_reservation',
+        user_id: currentUser.id,
+        payload: { reservation_id: target.id }
+      }
+      saveDb(db)
+
+      await emitTool(
+        'prepare_cancel_reservation',
+        '生成取消预约确认单',
+        JSON.stringify({ requires_confirmation: true, reservation_id: target.id })
+      )
+
+      onEvent?.({
+        type: 'action_confirm',
+        action_id: actionId,
+        action_type: 'cancel_reservation',
+        title: `确认取消预约 #${target.id}`,
+        summary: {
+          lab_name: target.lab_name,
+          equipment_name: target.equipment_name,
+          date: target.date,
+          start_time: target.start_time,
+          end_time: target.end_time,
+          remark: target.remark
+        }
+      })
+
+      replyText = `已为你准备好 **取消预约 #${target.id}** 的待确认卡片（尚未执行写库），请点击下方卡片中的 **「确认执行」** 完成取消。`
+    }
+  }
+  // 场景 B：发起预约请求 -> 生成真实可交互的待确认卡片
+  else if (q.includes('预约') && !q.includes('查') && !q.includes('我的')) {
+    await emitTool('list_open_labs', '查询开放实验室列表', `共读取到 ${db.labs.length} 间实验室`)
+    const { lab, date, startTime, endTime, remark } = parseBookingIntent(db, q)
+    const check = validateAndCreateReservation(
+      db,
+      currentUser,
+      { lab_id: lab.id, date, start_time: startTime, end_time: endTime, remark },
+      false
+    )
+
+    if (check.error) {
+      replyText = `无法生成预约确认单：**${check.error}**。\n\n你可以换一个时段或实验室再试一次（例如：\`帮我预约后天 09:00-11:00 的物理实验室\`）。`
+    } else {
+      const actionId = `demo-res-${Date.now()}`
+      db.pendingActions[actionId] = {
+        action_type: 'create_reservation',
+        user_id: currentUser.id,
+        payload: { lab_id: lab.id, date, start_time: startTime, end_time: endTime, remark }
+      }
+      saveDb(db)
+
+      await emitTool(
+        'prepare_lab_reservation',
+        '生成预约确认单',
+        JSON.stringify({ requires_confirmation: true, action_id: actionId })
+      )
+
+      onEvent?.({
+        type: 'action_confirm',
+        action_id: actionId,
+        action_type: 'create_reservation',
+        title: '确认提交实验室预约',
+        summary: {
+          lab_name: lab.name,
+          equipment_name: null,
+          date,
+          start_time: startTime,
+          end_time: endTime,
+          remark
+        }
+      })
+
+      replyText =
+        `已通过服务端冲突检测，为你生成 **待确认预约草案**（此时尚未写入浏览器本地库）：\n\n` +
+        `- **实验室**：${lab.name}（${lab.location}）\n` +
+        `- **时间**：${date} ${startTime} ~ ${endTime}\n` +
+        `- **备注**：${remark}\n\n` +
+        `请点击下方卡片中的 **「确认执行」** 按钮完成提交，随后可在「我的预约」或「首页看板」看到新记录！`
+    }
+  }
+  // 场景 C：查当前开放实验室与设备
+  else if (q.includes('开放') || q.includes('实验室') || q.includes('设备') || q.includes('几点')) {
+    await emitTool('list_open_labs', '查询开放实验室列表', '读取本地演示库实验室状态')
+    const openLabs = db.labs.filter((l) => l.status === 1)
+    const rows = openLabs
+      .map((l) => `| ${l.id} | ${l.name} | ${l.location} | ${l.open_time}~${l.close_time} | ${l.capacity} 人 |`)
+      .join('\n')
+    const eqCount = db.equipments.filter((e) => e.status === 1).length
+    replyText =
+      `### 当前开放中的实验室（共 ${openLabs.length} 间）\n\n` +
+      `| ID | 实验室 | 位置 | 开放时间 | 容量 |\n|---|---|---|---|---|\n${rows}\n\n` +
+      `目前全站共有 **${eqCount} 台** 正常可预约设备。你可以直接说 **「帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验」** 来体验服务端二次确认卡片！`
+  }
+  // 场景 D：查我的预约
+  else if (q.includes('我的预约') || (q.includes('查') && q.includes('预约'))) {
+    const mine = db.reservations
+      .filter((r) => r.user_id === currentUser.id)
+      .sort((a, b) => b.id - a.id)
+      .map((r) => enrichReservation(db, r))
+    await emitTool('get_my_reservations', '查询我的预约', `找到 ${mine.length} 条预约记录`)
+    const statusLabel = { 0: '待审核', 1: '已通过', 2: '已拒绝', 3: '已取消' }
+    if (mine.length === 0) {
+      replyText = '你名下暂时还没有预约记录，可以直接告诉我日期和时段发起预约！'
+    } else {
+      const rows = mine
+        .map(
+          (r) =>
+            `| #${r.id} | ${r.lab_name} | ${r.equipment_name || '整间实验室'} | ${r.date} ${r.start_time}~${r.end_time} | ${statusLabel[r.status]} |`
+        )
+        .join('\n')
+      replyText =
+        `### 你的预约记录（共 ${mine.length} 条）\n\n` +
+        `| 编号 | 实验室 | 设备 | 时段 | 状态 |\n|---|---|---|---|---|\n${rows}`
+    }
+  }
+  // 场景 E：规章制度 RAG 知识库问题
+  else if (q.includes('零食') || q.includes('周末') || q.includes('规则') || q.includes('安全')) {
+    await emitTool('search_lab_kb', '检索规章制度知识库', '命中《实验室安全规范》与《开放时间规定》')
+    replyText =
+      `根据实验室规章制度知识库检索结果：\n\n` +
+      `1. **饮食与零食规定**：**严禁**携带食物、饮料或零食进入**化学实验室**及精密光学实验室，实验全程须穿实验服并佩戴护目镜；\n` +
+      `2. **周末与开放时间**：各实验室常规开放时间为工作日 08:00–21:00（化学实验室 08:30–18:00），周末是否开放以页面实时状态与审批为准；\n` +
+      `3. **过期与取消**：处于「待审核」的预约支持自主取消；超过结束时间仍未审核的预约会自动释放。\n\n` +
+      `> 💡 当前为 GitHub Pages 纯前端交互预览模式，实际线上部署可接入 DeepSeek / 通义千问等任意 OpenAI 协议模型与本地 BGE 向量库。`
+  }
+  // 默认引导回复
+  else {
+    replyText =
+      `你好 **${currentUser.name}**！当前为 **GitHub Pages 纯前端交互体验模式**（无需真实大模型 Key 即可演示完整 SSE 流程与确认卡片）。\n\n` +
+      `你可以试着对我说：\n` +
+      `- \`现在有哪些开放中的实验室？各自几点开关门？\`\n` +
+      `- \`帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验\`\n` +
+      `- \`帮我查一下我目前的预约记录\`\n` +
+      `- \`化学实验室周末开不开门？能不能带零食进去？\``
+  }
+
+  // 逐小段模拟 SSE 打字机输出，保留真实「停止生成」中断体验
+  const chunkSize = 6
+  for (let i = 0; i < replyText.length; i += chunkSize) {
+    const chunk = replyText.slice(i, i + chunkSize)
+    onEvent?.({ type: 'token', content: chunk })
+    await sleepWithSignal(22, signal)
+  }
+
+  onEvent?.({ type: 'done', model: 'demo-preview-simulator' })
+}

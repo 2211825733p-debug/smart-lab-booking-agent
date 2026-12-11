@@ -2,12 +2,17 @@
  * 前端路由配置文件（网址 path 与页面组件的映射表 + 全局路由守卫）
  * 第 08 章升级：新增 router.beforeEach 路由守卫（门口保安），拦截未登录访问后台页面！
  */
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import { getToken, getUserInfo } from '@/utils/auth'
 
+// GitHub Pages 纯静态托管不支持服务端 History 重写，在线演示构建切换为 Hash 路由确保刷新与直达链接 0 404
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
+
 const router = createRouter({
-  // 使用 HTML5 History 模式，网址更干净（如 /manager/home，不带 # 号）
-  history: createWebHistory(import.meta.env.BASE_URL),
+  // 正常本地/Docker 生产使用干净 HTML5 History；GitHub Pages 演示版使用 Hash 模式
+  history: isDemoMode
+    ? createWebHashHistory(import.meta.env.BASE_URL)
+    : createWebHistory(import.meta.env.BASE_URL),
   routes: [
     // 访问根路径时自动跳转到系统首页（若未登录，会被下方路由守卫拦下跳去 /login）
     { path: '/', redirect: '/manager/home' },

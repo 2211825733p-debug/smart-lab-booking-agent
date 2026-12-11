@@ -13,6 +13,8 @@ import vueDevTools from 'vite-plugin-vue-devtools'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // 默认根路径 '/'；构建 GitHub Pages 在线演示版时通过 VITE_BASE_PATH=/smart-lab-booking-agent/ 注入子路径
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [
     // 让 Vite 能识别并编译 .vue 单文件组件
     vue(),

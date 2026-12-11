@@ -13,12 +13,41 @@ import router from '@/router'
 import { getToken } from './auth'
 import { useUser } from './user'
 
+// 若启用 GitHub Pages 纯前端演示构建（VITE_DEMO_MODE=true），按需加载浏览器 localStorage 虚拟后端
+const demoAdapter =
+  import.meta.env.VITE_DEMO_MODE === 'true'
+    ? async (config) => {
+        const { handleDemoAxiosRequest } = await import('@/demo/mockServer')
+        const res = await handleDemoAxiosRequest(config)
+        const response = {
+          data: res.data,
+          status: res.status || 200,
+          statusText: res.status === 403 ? 'Forbidden' : res.status === 401 ? 'Unauthorized' : 'OK',
+          headers: {},
+          config
+        }
+        // 与 Axios 原生 xhrAdapter 保持一致：非 2xx 状态码抛给响应拦截器的 err.response 分支处理
+        if (response.status < 200 || response.status >= 300) {
+          throw new axios.AxiosError(
+            res.data?.message || `Request failed with status code ${response.status}`,
+            undefined,
+            config,
+            null,
+            response
+          )
+        }
+        return response
+      }
+    : undefined
+
 // 创建专属 Axios 实例，集中配置基础路径与超时时间
 const service = axios.create({
   // 读取 .env.development 里的配置；开发期走 Vite 代理所以为空字符串
   baseURL: import.meta.env.VITE_API_BASE_URL || '',
   // 30 秒超时：防止网络卡死一直转圈（AI 流式对话走 fetch，不受此超时限制）
-  timeout: 30000
+  timeout: 30000,
+  // 仅演示构建启用虚拟适配器；正常开发/Docker 构建为 undefined，完全走真实 HTTP
+  ...(demoAdapter ? { adapter: demoAdapter } : {})
 })
 
 // 防止“同一时间并发发出 3 个请求全部报 401”导致连弹 3 个重复报错提示的标志位
