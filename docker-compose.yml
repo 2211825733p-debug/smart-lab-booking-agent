@@ -23,8 +23,9 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+    # 使用 --protocol=TCP -h 127.0.0.1 避免 MySQL 首次初始化（仅开本地 socket）时提前误报 Healthy
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-123456}"]
+      test: ["CMD", "mysqladmin", "ping", "--protocol=TCP", "-h", "127.0.0.1", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-123456}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -66,8 +67,18 @@ services:
       timeout: 5s
       retries: 20
       start_period: 10s
+    # 先做最多 30 秒的连接重试再建表并初始化演示数据，防止冷启动偶发连接竞争
     command: >
-      sh -c "python init_admin.py && python init_demo_data.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      sh -c '
+      i=1;
+      while [ "$$i" -le 15 ]; do
+        python init_admin.py && break;
+        echo "Waiting for MySQL TCP ready ($$i/15)...";
+        i=$$((i + 1));
+        sleep 2;
+      done;
+      [ "$$i" -le 15 ] && python init_demo_data.py && uvicorn app.main:app --host 0.0.0.0 --port 8000
+      '
 
   frontend:
     image: smart-lab-booking-frontend:local
