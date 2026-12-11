@@ -70,10 +70,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install dependencies and build production bundle
+      - name: Install dependencies, test demo booking and build production bundle
         working-directory: frontend
         run: |
           npm ci
+          npm test
           npm run build
 
   docker-build:
