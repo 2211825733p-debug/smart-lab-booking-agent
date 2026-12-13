@@ -4,20 +4,20 @@
 🔥 本文件是全项目后端最核心的业务模块（同时供 HTTP 接口和后续第 24 章 LangGraph Agent 复用！）：
 【第 18 章】预约提交核心：
 1. 7 重前置合法性校验（日期、时间先后、当天当前时刻、实验室开放与时段、设备归属与正常状态）
-2. 悲观锁防并发超卖：事务首条 SQL 用 `.with_for_update()` 锁住父资源 labs 行，
+2. 悲观锁防并发超卖：冲突查询前用 `.with_for_update()` 锁住父资源 labs 行，
    既把同一实验室的并发抢约串行化，又避免 MySQL REPEATABLE READ 下的旧快照陷阱！
 3. 半开区间重叠冲突检测算法：
    已有预约 [s1, e1) 与目标预约 [s2, e2) 重叠的充要条件为：s1 < e2 AND e1 > s2
    （端点相接如 09:00-10:00 与 10:00-11:00 不冲突！）
 4. 整间实验室与单台设备的交叉互斥矩阵（与知识库《设备使用.md》规则完全一致）：
    - 预约整间实验室：与该实验室当天该时段内的【任何】有效预约（整间或任一设备）都互斥；
-   - 预约具体设备：与【同一台设备】或【整间实验室】的有效预约互斥（不同设备可并行预约）。
+   - 预约具体设备：每单占一台，按同类设备同时占用峰值判断余量，整室预约优先互斥。
 
 【第 19 章】查询、取消、审核状态机与过期定时扫描：
 5. `get_reservation_page_list`：角色数据隔离 + 三表 `joinedload` 消灭 3N+1 查询！
 6. `cancel_reservation`：行锁防并发 + IDOR 越权校验（403） + 状态机（仅 0 待审核 -> 3 已取消）
 7. `audit_reservation`：行锁防并发 + 状态机（仅 0 待审核 -> 1 已通过 / 2 已拒绝） + 防误批已过期预约
-8. `expire_pending_reservations` / `run_expire_scan`：单条 SQL 批量清理过期未审核预约，
+8. `expire_pending_reservations` / `run_expire_scan`：按主键分批取消过期未审核预约，
    并通过 `asyncio.to_thread` 放进线程池执行，绝不阻塞 FastAPI 异步事件循环！
 """
 
@@ -25,19 +25,25 @@ import asyncio
 from datetime import datetime
 import logging
 
-from sqlalchemy import and_, or_
+from pymysql.constants import ER
+from sqlalchemy import and_, bindparam, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload
 
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.database import SessionLocal
+from app.services.booking_rules import at_capacity, hours_error
 from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.models.user import User
-from app.schemas.reservation import ReservationCreateRequest, ReservationResponse
+from app.services import availability
+from app.schemas.reservation import AvailabilityQuery, ReservationCreateRequest, ReservationResponse
 
 logger = logging.getLogger("uvicorn.error")
+MAX_BOOKING_ATTEMPTS = 3
+EXPIRY_BATCH_SIZE = 100
 
 # 预约状态中文映射，便于给出清晰的业务错误提示
 STATUS_LABELS = {
@@ -58,20 +64,101 @@ def _to_response(item: Reservation) -> ReservationResponse:
     return res
 
 
+def _lock_booking_user(db: Session, user_id: int, token_version: int) -> None:
+    """在预约写入结束前保护并复核请求通过鉴权时的会话。"""
+    # 共享锁允许同一用户的多个预约并发检查，同时与账号删除和会话吊销串行化。
+    active_user = (
+        db.query(User.id)
+        .filter(User.id == user_id, User.status == 1, User.token_version == token_version)
+        .with_for_update(read=True)
+        .first()
+    )
+    if not active_user:
+        raise BusinessException(message="预约人账号或登录凭证已失效，请重新登录", code=401)
+
+
+class BookingConflict(BusinessException):
+    """资源冲突时由调用方提供备选时段。"""
+
+
 def create_reservation(
     db: Session,
     current_user: User,
     data: ReservationCreateRequest,
 ) -> ReservationResponse:
+    """创建预约；如果 MySQL 选中本事务作为死锁回滚方，从校验开始重试。"""
+    user_id, token_version = current_user.id, current_user.token_version
+    for attempt in range(1, MAX_BOOKING_ATTEMPTS + 1):
+        try:
+            reservation = _stage_reservation(db, user_id, token_version, data)
+            db.commit()
+            break
+        except BookingConflict as exc:
+            # 先释放资源行锁，再重新读取最新可用时段。
+            db.rollback()
+            query = AvailabilityQuery(**data.model_dump(exclude={"remark"}))
+            options = availability.search(db, query)
+            if not options["available"]:
+                raise BookingConflict(exc.message + "。" + availability.recommendation_text(options)) from exc
+            raise
+        except OperationalError as exc:
+            db.rollback()
+            error_code = exc.orig.args[0] if exc.orig.args else None
+            if error_code == ER.LOCK_DEADLOCK and attempt < MAX_BOOKING_ATTEMPTS:
+                continue
+            if error_code in (ER.LOCK_DEADLOCK, ER.LOCK_WAIT_TIMEOUT):
+                raise BusinessException(message="预约并发请求较多，请稍后重试", code=409) from exc
+            raise
+
+    # 数据已经提交，刷新响应失败时不能重做提交。
+    db.refresh(reservation)
+    return _to_response(reservation)
+
+
+def check_capacity(
+    db: Session, data: ReservationCreateRequest, equipment: Equipment | None, *, lock: bool
+) -> None:
+    """草案预检与最终写入共用规则。写入时调用方已锁定实验室和设备。"""
+    query = db.query(Reservation).filter(
+        Reservation.lab_id == data.lab_id,
+        Reservation.date == data.date,
+        Reservation.status.in_([0, 1]),
+        Reservation.start_time < data.end_time,
+        Reservation.end_time > data.start_time,
+    )
+    if equipment is not None:
+        query = query.filter(or_(
+            Reservation.equipment_id == equipment.id, Reservation.equipment_id.is_(None)
+        ))
+    if lock:
+        query = query.with_for_update().populate_existing()
+    if equipment is None:
+        if query.first():
+            raise BookingConflict(message="时段冲突：实验室或内部设备已被预约", code=400)
+        return
+    rows = query.all()
+    if any(row.equipment_id is None for row in rows):
+        raise BookingConflict(message="时段冲突：整间实验室已被预约", code=400)
+    if at_capacity(rows, equipment.quantity):
+        raise BookingConflict(message=f"时段冲突：设备「{equipment.name}」已全部被预约", code=400)
+
+
+def _stage_reservation(
+    db: Session,
+    user_id: int,
+    token_version: int,
+    data: ReservationCreateRequest,
+) -> Reservation:
     """
     提交实验室或设备预约申请（含 7 重校验 + 悲观锁 + 半开区间冲突检测）。
 
     参数：
         db: 当前请求的数据库会话
-        current_user: 通过 JWT 鉴权得到的真实登录用户
+        user_id: 通过 JWT 鉴权得到的真实登录用户 ID
+        token_version: 请求通过鉴权时的会话版本
         data: 预约请求体（ReservationCreateRequest）
     返回：
-        创建成功的 ReservationResponse（初始状态 status=0 待审核）
+        已加入会话的待审核预约，由调用方提交
     """
     # ==================== 校验 1–3：时间合法性（纯内存计算，无需查库） ====================
     now = datetime.now()
@@ -88,12 +175,14 @@ def create_reservation(
     if data.date == current_date and data.start_time < current_time:
         raise BusinessException(message="当天的预约开始时间不能早于当前时刻", code=400)
 
+    _lock_booking_user(db, user_id, token_version)
+
     # ==================== 校验 4–5：锁住父资源实验室行 + 拿锁后重检时间 + 校验开放时段 ====================
     # 🔥 并发与事务核心（面试题库 Q12 + 审计发现 #5 加固）：
     # 1. 对目标实验室行执行 SELECT ... FROM labs WHERE id = ? FOR UPDATE 加排他行锁；
-    # 2. 统一锁顺序为：先父表 labs 行 -> 再子表 equipments 行 -> 最后 reservations 冲突当前读，
-    #    与 equipment_service.update_equipment 严格保持同一锁顺序，既消灭并发脏状态又避免死锁！
-    lab = db.query(Lab).filter(Lab.id == data.lab_id).with_for_update().first()
+    # 2. 预约按 users -> labs -> equipments -> reservations 的顺序加锁。
+    #    不同实验室的空时段查询仍可能竞争 InnoDB 的间隙锁。
+    lab = db.query(Lab).filter(Lab.id == data.lab_id).with_for_update().populate_existing().first()
     if not lab:
         raise BusinessException(message="实验室不存在", code=404)
 
@@ -108,14 +197,9 @@ def create_reservation(
 
     if lab.status != 1:
         raise BusinessException(message=f"实验室「{lab.name}」当前已关闭，无法预约", code=400)
-    if lab.open_time and data.start_time < lab.open_time:
-        raise BusinessException(
-            message=f"预约开始时间不能早于实验室开放时间（{lab.open_time}）", code=400
-        )
-    if lab.close_time and data.end_time > lab.close_time:
-        raise BusinessException(
-            message=f"预约结束时间不能晚于实验室关闭时间（{lab.close_time}）", code=400
-        )
+    reason = hours_error(lab, data.date, data.start_time, data.end_time)
+    if reason:
+        raise BusinessException(message=reason, code=400)
 
     # ==================== 校验 6：若预约具体设备，加行锁核对设备存在、归属该实验室且未维修 ====================
     equipment: Equipment | None = None
@@ -124,6 +208,7 @@ def create_reservation(
             db.query(Equipment)
             .filter(Equipment.id == data.equipment_id)
             .with_for_update()
+            .populate_existing()
             .first()
         )
         if not equipment:
@@ -139,46 +224,11 @@ def create_reservation(
             )
 
     # ==================== 校验 7：半开区间重叠冲突检测 + 整间/设备交叉互斥 ====================
-    # 只统计 status IN (0待审核, 1已通过) 的占位记录；已拒绝(2)与已取消(3)不占用时段
-    # 重叠公式：已有开始 < 目标结束 AND 已有结束 > 目标开始（左闭右开，端点相接不冲突）
-    conflict_query = db.query(Reservation).filter(
-        Reservation.lab_id == data.lab_id,
-        Reservation.date == data.date,
-        Reservation.status.in_([0, 1]),
-        Reservation.start_time < data.end_time,
-        Reservation.end_time > data.start_time,
-    )
+    check_capacity(db, data, equipment, lock=True)
 
-    if data.equipment_id is not None:
-        # 预约某台设备时：同一台设备已被约 OR 整间实验室已被包场 -> 均冲突！
-        conflict_query = conflict_query.filter(
-            or_(
-                Reservation.equipment_id == data.equipment_id,
-                Reservation.equipment_id.is_(None),
-            )
-        )
-    # 若预约整间实验室（equipment_id is None）：不额外过滤 equipment_id，
-    # 即该实验室该时段内只要有任何整间预约或任一设备预约，都视为冲突！
-
-    # 加上 with_for_update() 执行“当前读”，在 MySQL REPEATABLE READ 下确保一定读到最新已提交记录
-    conflict_record = conflict_query.with_for_update().first()
-    if conflict_record:
-        conflict_target = (
-            f"设备「{equipment.name}」或所属实验室"
-            if data.equipment_id is not None
-            else f"实验室「{lab.name}」（含内部设备占用）"
-        )
-        raise BusinessException(
-            message=(
-                f"{conflict_target}在 {data.date} "
-                f"{conflict_record.start_time}~{conflict_record.end_time} 已被预约，请更换时段"
-            ),
-            code=400,
-        )
-
-    # ==================== 全部校验通过：落库并提交事务（commit 后自动释放行锁） ====================
+    # ==================== 全部校验通过：准备待提交的预约 ====================
     reservation = Reservation(
-        user_id=current_user.id,
+        user_id=user_id,
         lab_id=data.lab_id,
         equipment_id=data.equipment_id,
         date=data.date,
@@ -188,9 +238,7 @@ def create_reservation(
         status=0,  # 新提交预约固定为 0（待审核）
     )
     db.add(reservation)
-    db.commit()
-    db.refresh(reservation)
-    return _to_response(reservation)
+    return reservation
 
 
 def get_reservation_page_list(
@@ -253,10 +301,12 @@ def cancel_reservation(
     - 防越权（IDOR 安全防御）：必须校验 reservation.user_id == current_user.id，他人预约返回 403；
     - 状态机校验：仅 status == 0（待审核）允许取消并流转为 3（已取消）。
     """
+    _lock_booking_user(db, current_user.id, current_user.token_version)
     item = (
         db.query(Reservation)
         .filter(Reservation.id == reservation_id)
         .with_for_update()
+        .populate_existing()
         .first()
     )
     if not item:
@@ -298,6 +348,7 @@ def audit_reservation(
         db.query(Reservation)
         .filter(Reservation.id == reservation_id)
         .with_for_update()
+        .populate_existing()
         .first()
     )
     if not item:
@@ -325,6 +376,9 @@ def audit_reservation(
                 message="目标实验室当前已关闭，无法审核通过",
                 code=400,
             )
+        reason = hours_error(item.lab, item.date, item.start_time, item.end_time)
+        if reason:
+            raise BusinessException(message=reason, code=400)
         if item.equipment_id is not None and (not item.equipment or item.equipment.status != 1):
             raise BusinessException(
                 message="目标设备当前正在维修中，无法审核通过",
@@ -338,42 +392,47 @@ def audit_reservation(
 
 
 def expire_pending_reservations() -> int:
-    """
-    扫描并自动取消所有已过期的「待审核(status=0)」预约（第 19 章定时任务核心函数）。
+    """取消扫描开始时已过期且仍待审核的预约，返回实际变更条数。"""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    now_time = now.strftime("%H:%M")
+    reservations = Reservation.__table__
+    pending_and_expired = and_(
+        reservations.c.status == 0,
+        or_(
+            reservations.c.date < today,
+            and_(reservations.c.date == today, reservations.c.end_time <= now_time),
+        ),
+    )
+    # 按主键逐条定位，避免扫描 UPDATE 锁住不符合条件的未来预约。
+    expire_one = (
+        update(reservations)
+        .where(reservations.c.id == bindparam("reservation_id"), pending_and_expired)
+        .values(status=3)
+    )
 
-    工程亮点：
-    1. 每次扫描独立创建并关闭 SessionLocal()，绝不复用外部请求的 db 会话；
-    2. 使用单条批量 UPDATE SQL 在 MySQL 侧直接筛选并更新，不把全表加载进内存（O(1) 内存占用）。
-    返回：
-        本次被自动置为「已取消(3)」的过期记录条数
-    """
-    db = SessionLocal()
-    try:
-        now = datetime.now()
-        today = now.strftime("%Y-%m-%d")
-        now_time = now.strftime("%H:%M")
+    expired_count = 0
+    last_id = 0
+    with SessionLocal() as db:
+        while True:
+            ids = db.scalars(
+                select(reservations.c.id)
+                .where(reservations.c.id > last_id, pending_and_expired)
+                .order_by(reservations.c.id)
+                .limit(EXPIRY_BATCH_SIZE)
+            ).all()
+            if not ids:
+                break
 
-        # 过期判定条件：状态仍为待审核(0)，且 (日期早于今天 OR (日期是今天 AND 结束时间 <= 当前时刻))
-        expired_count = (
-            db.query(Reservation)
-            .filter(
-                Reservation.status == 0,
-                or_(
-                    Reservation.date < today,
-                    and_(Reservation.date == today, Reservation.end_time <= now_time),
-                ),
-            )
-            .update({Reservation.status: 3}, synchronize_session=False)
-        )
-        if expired_count > 0:
+            # 候选查询不加锁；写入时重新核对状态，保留已提交的审核或取消结果。
+            changed = db.execute(expire_one, [{"reservation_id": row_id} for row_id in ids]).rowcount
             db.commit()
-            logger.info("定时扫描完成：已自动取消 %d 条过期未审核预约", expired_count)
-        return expired_count
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+            expired_count += changed
+            last_id = ids[-1]
+
+    if expired_count:
+        logger.info("定时扫描完成：已自动取消 %d 条过期未审核预约", expired_count)
+    return expired_count
 
 
 async def run_expire_scan(interval_seconds: int = 60) -> None:

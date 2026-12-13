@@ -52,3 +52,7 @@ export function auditReservationApi(id, status) {
     data: { status }
   })
 }
+
+export function getAvailabilityApi(params) {
+  return request({ url: '/api/reservation/availability', method: 'get', params })
+}

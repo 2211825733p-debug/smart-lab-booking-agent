@@ -119,7 +119,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="智能实验室预约系统 API",
     description="基于 FastAPI + LangGraph 的智能实验室预约系统后端接口",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 

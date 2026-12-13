@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
+from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.schemas.lab import LabCreateRequest, LabResponse, LabUpdateRequest
@@ -96,15 +97,16 @@ def update_lab(db: Session, lab_id: int, data: LabUpdateRequest) -> LabResponse:
     2. 若准备关闭实验室（status -> 0）或缩窄开放时间，检查是否存在尚未结束且受影响的有效预约并拦截；
     3. 修改名称排除自身查重，并在 commit 时捕获并发重名的 IntegrityError 转为 400。
     """
-    lab = db.query(Lab).filter(Lab.id == lab_id).with_for_update().first()
+    # 加锁读到最新数据后，还要刷新同一会话中已加载的对象。
+    lab = db.query(Lab).filter(Lab.id == lab_id).with_for_update().populate_existing().first()
     if not lab:
         raise BusinessException(message="实验室不存在", code=404)
 
     payload = data.model_dump(exclude_unset=True)
 
-    # 校验更新后的开放/关闭时间仍然合理
-    new_open = payload.get("open_time") if payload.get("open_time") is not None else lab.open_time
-    new_close = payload.get("close_time") if payload.get("close_time") is not None else lab.close_time
+    # 未传入时保留原值，显式 null 表示移除这一侧的时间限制。
+    new_open = payload.get("open_time", lab.open_time)
+    new_close = payload.get("close_time", lab.close_time)
     new_status = payload.get("status") if payload.get("status") is not None else lab.status
     _validate_open_hours(new_open, new_close)
 
@@ -171,17 +173,22 @@ def update_lab(db: Session, lab_id: int, data: LabUpdateRequest) -> LabResponse:
 
 
 def delete_lab(db: Session, lab_id: int) -> None:
-    """管理员删除实验室：若实验室下仍有设备或预约外键关联，捕获 IntegrityError 给出友好中文提示。"""
-    lab = db.query(Lab).filter(Lab.id == lab_id).first()
+    """锁定实验室并检查设备、预约关联后，再执行删除。"""
+    lab = db.query(Lab).filter(Lab.id == lab_id).with_for_update().populate_existing().first()
     if not lab:
         raise BusinessException(message="实验室不存在", code=404)
+
+    blocked_message = "该实验室下仍有关联设备或预约记录，无法删除（可先删除设备或将实验室设为关闭）"
+    # 与预约和设备迁入保持同一锁顺序。锁定读能看到等待实验室锁期间刚提交的关联。
+    for model in (Equipment, Reservation):
+        linked = db.query(model.id).filter(model.lab_id == lab_id).with_for_update().first()
+        if linked:
+            db.rollback()
+            raise BusinessException(message=blocked_message, code=400)
 
     db.delete(lab)
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise BusinessException(
-            message="该实验室下仍有关联设备或预约记录，无法删除（可先删除设备或将实验室设为关闭）",
-            code=400,
-        )
+        raise BusinessException(message=blocked_message, code=400) from exc

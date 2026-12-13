@@ -9,7 +9,7 @@
     <div class="login-box">
       <h1 style="font-size: 28px">实验室预约系统</h1>
       <div style="margin-top: 8px; margin-bottom: 20px; color: #909399">
-        基于 Agent 的智能预约系统
+        查询空档 · 预约设备 · v{{ version }}
       </div>
 
       <!-- 仅在 GitHub Pages 纯前端演示构建（VITE_DEMO_MODE=true）显示演示提示与一键登录按钮 -->
@@ -18,8 +18,8 @@
         type="info"
         :closable="false"
         style="margin-bottom: 18px; text-align: left"
-        title="GitHub Pages 纯前端交互演示版"
-        description="所有增删改查保存在你自己的浏览器 localStorage 中，无需配置数据库或大模型 Key 即可完整体验。"
+        title="在线演示 · 选择身份即可体验"
+        description="数据仅保存在当前浏览器。助手使用本地规则模拟，建议先从学生端体验预约。"
       />
       <div v-if="isDemoMode" style="display: flex; gap: 10px; margin-bottom: 18px">
         <el-button
@@ -109,6 +109,7 @@
 </template>
 
 <script setup>
+import { version } from '../../package.json'
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { User, Lock } from '@element-plus/icons-vue'
@@ -185,7 +186,7 @@ const quickDemoLogin = async (role) => {
 <style scoped>
 /* scoped 表示样式仅作用于当前 Login.vue */
 .login-container {
-  height: 100vh;
+  min-height: 100vh;
   display: flex;
   justify-content: center;
   align-items: center;
@@ -193,10 +194,11 @@ const quickDemoLogin = async (role) => {
 }
 
 .login-box {
-  width: 380px;
+  box-sizing: border-box;
+  width: min(444px, calc(100% - 24px));
   border-radius: 8px;
   box-shadow: 0 8px 16px rgba(0, 0, 0, 0.08);
-  padding: 32px;
+  padding: clamp(16px, 5vw, 32px);
   text-align: center;
   background-color: #fff;
 }

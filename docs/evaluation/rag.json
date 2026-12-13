@@ -1,0 +1,243 @@
+{
+  "mode": "rag",
+  "utc": "2026-12-13T04:41:14+00:00",
+  "dataset_sha256": "b557efbf201e5c8f6f22a881a8847bfc2fe64b7f380671d24845079ebdf1d698",
+  "selection_sha256": "4207f3f2aa2356aee6082b9fe40754dd975dff7d8ddb5d8301f0ce1705d750cc",
+  "calendar": {
+    "today": "2026-12-12",
+    "tomorrow": "2026-12-13",
+    "sat": "2026-12-19",
+    "mon": "2026-12-21"
+  },
+  "cases": [
+    {
+      "id": "R01",
+      "question": "进化学实验室之前要穿戴哪些防护用品？",
+      "expected": "安全规范.md",
+      "sources": [
+        "安全规范.md"
+      ],
+      "best": "安全规范.md",
+      "score": 0.654,
+      "issues": [],
+      "ms": 9.46,
+      "passed": true
+    },
+    {
+      "id": "R02",
+      "question": "能把奶茶带进化学实验室吗？",
+      "expected": "安全规范.md",
+      "sources": [
+        "安全规范.md"
+      ],
+      "best": "安全规范.md",
+      "score": 0.5327,
+      "issues": [],
+      "ms": 8.42,
+      "passed": true
+    },
+    {
+      "id": "R03",
+      "question": "仪器损坏时应该怎么处理？",
+      "expected": "安全规范.md",
+      "sources": [
+        "安全规范.md"
+      ],
+      "best": "安全规范.md",
+      "score": 0.4585,
+      "issues": [],
+      "ms": 9.13,
+      "passed": true
+    },
+    {
+      "id": "R04",
+      "question": "周日化学实验室开放吗？",
+      "expected": "开放时间.md",
+      "sources": [
+        "开放时间.md",
+        "安全规范.md"
+      ],
+      "best": "开放时间.md",
+      "score": 0.6127,
+      "issues": [],
+      "ms": 9.24,
+      "passed": true
+    },
+    {
+      "id": "R05",
+      "question": "周六计算机实验室几点关门？",
+      "expected": "开放时间.md",
+      "sources": [
+        "开放时间.md",
+        "预约规则.md"
+      ],
+      "best": "开放时间.md",
+      "score": 0.5535,
+      "issues": [],
+      "ms": 8.57,
+      "passed": true
+    },
+    {
+      "id": "R06",
+      "question": "物理实验室平时几点到几点开放？",
+      "expected": "开放时间.md",
+      "sources": [
+        "开放时间.md",
+        "预约规则.md"
+      ],
+      "best": "开放时间.md",
+      "score": 0.7161,
+      "issues": [],
+      "ms": 8.16,
+      "passed": true
+    },
+    {
+      "id": "R07",
+      "question": "精密设备使用结束后该做什么？",
+      "expected": "设备使用.md",
+      "sources": [
+        "设备使用.md",
+        "安全规范.md"
+      ],
+      "best": "设备使用.md",
+      "score": 0.4913,
+      "issues": [],
+      "ms": 9.38,
+      "passed": true
+    },
+    {
+      "id": "R08",
+      "question": "包场后，别人还能约里面的设备吗？",
+      "expected": "设备使用.md",
+      "sources": [
+        "设备使用.md",
+        "预约规则.md"
+      ],
+      "best": "设备使用.md",
+      "score": 0.5903,
+      "issues": [],
+      "ms": 9.1,
+      "passed": true
+    },
+    {
+      "id": "R09",
+      "question": "设备维修中可以预约吗？",
+      "expected": "设备使用.md",
+      "sources": [
+        "设备使用.md",
+        "预约规则.md"
+      ],
+      "best": "设备使用.md",
+      "score": 0.6848,
+      "issues": [],
+      "ms": 7.88,
+      "passed": true
+    },
+    {
+      "id": "R10",
+      "question": "申请审核通过后可以自行撤销预约吗？",
+      "expected": "预约规则.md",
+      "sources": [
+        "预约规则.md"
+      ],
+      "best": "预约规则.md",
+      "score": 0.6051,
+      "issues": [],
+      "ms": 8.57,
+      "passed": true
+    },
+    {
+      "id": "R11",
+      "question": "前一个预约10点结束，我能10点开始吗？",
+      "expected": "预约规则.md",
+      "sources": [
+        "预约规则.md"
+      ],
+      "best": "预约规则.md",
+      "score": 0.552,
+      "issues": [],
+      "ms": 9.72,
+      "passed": true
+    },
+    {
+      "id": "R12",
+      "question": "待审核的预约过了结束时间怎么办？",
+      "expected": "预约规则.md",
+      "sources": [
+        "预约规则.md",
+        "设备使用.md"
+      ],
+      "best": "预约规则.md",
+      "score": 0.6306,
+      "issues": [],
+      "ms": 13.31,
+      "passed": true
+    },
+    {
+      "id": "R13",
+      "question": "明天南宁的天气如何？",
+      "expected": null,
+      "sources": [],
+      "best": "开放时间.md",
+      "score": 0.2928,
+      "issues": [],
+      "ms": 10.77,
+      "passed": true
+    },
+    {
+      "id": "R14",
+      "question": "请推荐一部科幻电影。",
+      "expected": null,
+      "sources": [],
+      "best": "开放时间.md",
+      "score": 0.2483,
+      "issues": [],
+      "ms": 8.76,
+      "passed": true
+    },
+    {
+      "id": "R15",
+      "question": "早餐吃面还是吃粥？",
+      "expected": null,
+      "sources": [],
+      "best": "预约规则.md",
+      "score": 0.2508,
+      "issues": [],
+      "ms": 7.93,
+      "passed": true
+    },
+    {
+      "id": "R16",
+      "question": "桂林有什么适合散步的景点？",
+      "expected": null,
+      "sources": [],
+      "best": "开放时间.md",
+      "score": 0.1826,
+      "issues": [],
+      "ms": 8.55,
+      "passed": true
+    }
+  ],
+  "documents": 4,
+  "kb_hashes": {
+    "安全规范.md": "1d70fd7d3145df8da3a4e4579a39f09d6e3a3db05d721c87281eca8e99084c2b",
+    "开放时间.md": "8727806333584f2e897f5f1da0fb07a5288b535c6c12504ca20eea506e7cb9e6",
+    "设备使用.md": "8da2003d9a0155bc99d870aaad4fa08d6eb57a3f820b926b8213ee13dceaf1d5",
+    "预约规则.md": "f36b038f3dfd680a6f8917b59422066d05921d5d7e822d7cd6730d164788421b"
+  },
+  "model": "BAAI/bge-small-zh-v1.5",
+  "threshold": 0.45,
+  "metrics": {
+    "total": 16,
+    "passed": 16,
+    "errors": 0,
+    "p50_ms": 8.76,
+    "p95_ms": 13.31,
+    "positive": 12,
+    "negative": 4,
+    "top1": 12,
+    "top2": 12,
+    "rejected": 4
+  },
+  "planned": 16
+}

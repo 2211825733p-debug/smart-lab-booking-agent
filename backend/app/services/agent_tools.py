@@ -3,11 +3,11 @@ LangGraph 智能预约 Agent 工具工厂（Agent Tools · 生产级并发与安
 
 🔥 两大核心安全/并发架构铁律（修复审计发现 #1 与 #4）：
 1. **每工具独立 `SessionLocal()`（彻底消灭 ToolNode 并行共享 Session 竞态！）**：
-   - `build_tools(user_id: int)` 只捕获纯标量 `user_id`，绝不共享外部 `db: Session` 或 detached ORM 对象！
+   - `build_tools` 只捕获用户 ID 和会话版本，绝不共享外部 `db: Session` 或 detached ORM 对象！
    - 当大模型一轮同时并发吐出多个 `tool_calls`、LangGraph `ToolNode` 多线程并行执行时，
      每个工具自己 `with SessionLocal() as tool_db:` 短借短还（仅占连接几毫秒），100% 线程安全且不耗尽连接池！
 2. **写操作服务端二次确认闸门（彻底封死 Prompt 注入越权写库！）**：
-   - 7 个工具依然零暴露 `user_id` 参数；
+   - 8 个工具依然零暴露 `user_id` 参数；
    - 两个写工具升级为 **只生成服务端待确认草案**（`prepare_lab_reservation` / `prepare_cancel_reservation`），
      返回带一次性 Nonce 的 `action_id` 供前端渲染确认按钮；**大模型物理上无法绕过用户点击直接写 MySQL！**
 """
@@ -18,17 +18,18 @@ import logging
 
 from langchain_core.tools import tool
 from pydantic import ValidationError
-from sqlalchemy import or_
 
 from app.common.exceptions import BusinessException
+from app.services.booking_rules import hours_error
 from app.database import SessionLocal
 from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.models.user import User
-from app.schemas.reservation import ReservationCreateRequest
+from app.schemas.reservation import AvailabilityQuery, ReservationCreateRequest
 from app.services import (
     action_confirm_service,
+    availability,
     equipment_service,
     kb_service,
     lab_service,
@@ -47,18 +48,20 @@ RESERVATION_STATUS_MAP = {
 WEEKDAY_CN = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
 
-def _get_active_user(db, user_id: int) -> User:
-    """在工具独立会话中重新加载并核对当前用户处于有效启用状态。"""
+def _get_active_user(db, user_id: int, token_version: int) -> User:
+    """在工具独立会话中检查账号状态及发起对话的会话版本。"""
     user = db.get(User, user_id)
     if user is None or user.status != 1:
         raise BusinessException(message="当前账号不存在或已被禁用，请重新登录", code=401)
+    if user.token_version != token_version:
+        raise BusinessException(message="当前登录会话已失效，请重新登录", code=401)
     return user
 
 
-def build_tools(user_id: int) -> list:
+def build_tools(user_id: int, *, token_version: int) -> list:
     """
-    为指定登录用户构建 7 个线程安全、闭包鉴权的业务工具（仅捕获标量 user_id）：
-    - 只读工具（5 个）：get_today / search_lab_docs / list_open_labs / list_lab_equipments / list_my_reservations
+    为指定登录用户构建 8 个线程安全、闭包鉴权的业务工具：
+    - 只读工具（6 个）：get_availability / get_today / search_lab_docs / list_open_labs / list_lab_equipments / list_my_reservations
     - 写草案工具（2 个，只产出服务端待确认 Nonce，不直接写库）：prepare_lab_reservation / prepare_cancel_reservation
     """
 
@@ -129,7 +132,7 @@ def build_tools(user_id: int) -> list:
                         "spec": item.spec,
                         "quantity": item.quantity,
                         "status": item.status,
-                        "status_label": "正常（可预约）" if item.status == 1 else "维修中（不可预约）",
+                        "status_label": "正常（需检查时段余量）" if item.status == 1 else "维修中（不可预约）",
                     }
                     for item in page.list
                 ]
@@ -146,7 +149,7 @@ def build_tools(user_id: int) -> list:
         """
         try:
             with SessionLocal() as tool_db:
-                current_user = _get_active_user(tool_db, user_id)
+                current_user = _get_active_user(tool_db, user_id, token_version)
                 page = reservation_service.get_reservation_page_list(
                     db=tool_db,
                     current_user=current_user,
@@ -178,6 +181,23 @@ def build_tools(user_id: int) -> list:
         except Exception:
             logger.exception("Agent 工具 list_my_reservations 执行异常")
             return json.dumps({"ok": False, "error": "查询我的预约记录失败，请稍后重试"}, ensure_ascii=False)
+
+    @tool
+    def get_availability(
+        lab_id: int, date: str, equipment_id: int | None = None,
+        start_time: str | None = None, end_time: str | None = None,
+    ) -> str:
+        """查询 YYYY-MM-DD 当天的可用区间。查设备时传其 ID。可同时传入 HH:MM 起止时间，冲突时返回最多三个等长备选。"""
+        try:
+            query = AvailabilityQuery(lab_id=lab_id, date=date, equipment_id=equipment_id,
+                                      start_time=start_time, end_time=end_time)
+            with SessionLocal() as db:
+                _get_active_user(db, user_id, token_version)
+                return json.dumps({"ok": True, **availability.search(db, query)}, ensure_ascii=False)
+        except ValidationError:
+            return json.dumps({"ok": False, "error": "请检查日期和起止时间"}, ensure_ascii=False)
+        except BusinessException as exc:
+            return json.dumps({"ok": False, "error": exc.message}, ensure_ascii=False)
 
     @tool
     def prepare_lab_reservation(
@@ -222,23 +242,15 @@ def build_tools(user_id: int) -> list:
                 return json.dumps({"ok": False, "error": "当天的预约开始时间不能早于当前时刻"}, ensure_ascii=False)
 
             with SessionLocal() as tool_db:
-                _get_active_user(tool_db, user_id)
+                _get_active_user(tool_db, user_id, token_version)
                 lab = tool_db.query(Lab).filter(Lab.id == req_data.lab_id).first()
                 if not lab:
                     return json.dumps({"ok": False, "error": "实验室不存在"}, ensure_ascii=False)
                 if lab.status != 1:
                     return json.dumps({"ok": False, "error": f"实验室「{lab.name}」当前已关闭，无法预约"}, ensure_ascii=False)
-                if lab.open_time and req_data.start_time < lab.open_time:
-                    return json.dumps(
-                        {"ok": False, "error": f"预约开始时间不能早于实验室开放时间（{lab.open_time}）"},
-                        ensure_ascii=False,
-                    )
-                if lab.close_time and req_data.end_time > lab.close_time:
-                    return json.dumps(
-                        {"ok": False, "error": f"预约结束时间不能晚于实验室关闭时间（{lab.close_time}）"},
-                        ensure_ascii=False,
-                    )
+                reason = hours_error(lab, req_data.date, req_data.start_time, req_data.end_time)
 
+                eq = None
                 equipment_name = None
                 if req_data.equipment_id is not None:
                     eq = tool_db.query(Equipment).filter(Equipment.id == req_data.equipment_id).first()
@@ -257,36 +269,20 @@ def build_tools(user_id: int) -> list:
                     equipment_name = eq.name
 
                 # 2.5 只读时段冲突预检（避免给已占用时段弹出注定失败的确认卡片；最终落库仍走悲观锁二次严检）
-                conflict_q = tool_db.query(Reservation).filter(
-                    Reservation.lab_id == req_data.lab_id,
-                    Reservation.date == req_data.date,
-                    Reservation.status.in_([0, 1]),
-                    Reservation.start_time < req_data.end_time,
-                    Reservation.end_time > req_data.start_time,
-                )
-                if req_data.equipment_id is not None:
-                    conflict_q = conflict_q.filter(
-                        or_(
-                            Reservation.equipment_id == req_data.equipment_id,
-                            Reservation.equipment_id.is_(None),
-                        )
-                    )
-                conflict_rec = conflict_q.first()
-                if conflict_rec:
-                    return json.dumps(
-                        {
-                            "ok": False,
-                            "error": (
-                                f"该时段与已有预约（{req_data.date} "
-                                f"{conflict_rec.start_time}~{conflict_rec.end_time}）冲突，请更换其他时段"
-                            ),
-                        },
-                        ensure_ascii=False,
-                    )
+                if not reason:
+                    try:
+                        reservation_service.check_capacity(tool_db, req_data, eq, lock=False)
+                    except reservation_service.BookingConflict as exc:
+                        reason = exc.message
+                if reason:
+                    options = availability.search(tool_db, AvailabilityQuery(**req_data.model_dump(exclude={"remark"})))
+                    return json.dumps({"ok": False, "error": reason,
+                                       "alternatives": options["alternatives"]}, ensure_ascii=False)
 
                 # 3. 写入服务端待确认草案表（生成一次性 Nonce，有效期 5 分钟）
                 ticket = action_confirm_service.create_pending_action(
                     user_id=user_id,
+                    token_version=token_version,
                     action_type="create_reservation",
                     payload=req_data.model_dump(),
                     summary={
@@ -334,7 +330,7 @@ def build_tools(user_id: int) -> list:
         """
         try:
             with SessionLocal() as tool_db:
-                _get_active_user(tool_db, user_id)
+                _get_active_user(tool_db, user_id, token_version)
                 item = tool_db.query(Reservation).filter(Reservation.id == int(reservation_id)).first()
                 if not item:
                     return json.dumps({"ok": False, "error": "预约记录不存在"}, ensure_ascii=False)
@@ -349,6 +345,7 @@ def build_tools(user_id: int) -> list:
 
                 ticket = action_confirm_service.create_pending_action(
                     user_id=user_id,
+                    token_version=token_version,
                     action_type="cancel_reservation",
                     payload={"reservation_id": item.id},
                     summary={
@@ -383,6 +380,7 @@ def build_tools(user_id: int) -> list:
         list_open_labs,
         list_lab_equipments,
         list_my_reservations,
+        get_availability,
         prepare_lab_reservation,
         prepare_cancel_reservation,
     ]

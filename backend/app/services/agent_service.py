@@ -2,7 +2,7 @@
 LangGraph 智能预约 Agent 编排服务（Agent Service · 并发与安全加固完全体！）
 
 🔥 本版关键升级（修复审计发现 #1、#4、#7）：
-1. **无共享 Session 架构**：`build_agent(user_id)` 只把纯标量 `user_id` 传给 `agent_tools.build_tools(user_id)`，
+1. **无共享 Session 架构**：`build_agent` 只把用户 ID 和会话版本传给 `agent_tools.build_tools`，
    每个工具独立借还 `SessionLocal()`，彻底解决 LangGraph `ToolNode` 并行调用工具时的线程安全与连接池占用问题；
 2. **服务端二次确认闸门联动**：当 `prepare_lab_reservation` / `prepare_cancel_reservation` 返回
    `requires_confirmation=True` 与 `action_id` 时，`stream_agent` 立即向下游推 `{"type": "action_confirm", ...}` 事件，
@@ -47,6 +47,7 @@ TOOL_LABELS: dict[str, str] = {
     "search_lab_docs": "检索实验室知识库",
     "list_open_labs": "查询开放实验室",
     "list_lab_equipments": "查询实验室设备",
+    "get_availability": "查询可用时段",
     "list_my_reservations": "查询我的预约",
     "prepare_lab_reservation": "生成预约确认单",
     "prepare_cancel_reservation": "生成取消确认单",
@@ -67,6 +68,11 @@ SYSTEM_PROMPT = """你是「智能实验室预约系统」的专属智能预约 
 4. `list_my_reservations`：查询当前登录用户本人的预约记录；
 5. `prepare_lab_reservation`：当预约要素（实验室、日期、起止时间等）齐备时，生成一张**待用户点击确认的预约草案卡片**（不直接写库）；
 6. `prepare_cancel_reservation`：当用户要取消某条待审核预约时，生成一张**待用户点击确认的取消草案卡片**（不直接写库）。
+
+7. `get_availability`：查空闲、可约时间或剩余设备时必须调用此工具，不能根据开放状态猜测。
+windows 是当天连续空档，min_remaining 是整个区间内最少可用台数。
+出现冲突时只列出工具返回的 alternatives，写清日期与起止时间，并等用户明确选定后再生成草案。
+若没有备选，请建议修改日期或时长，不得自行改约。
 
 ## 必须严格遵守的 5 条铁律
 1. **相对日期自动换算**：遇到「今天」「明天」「后天」「这周末」等相对时间，**必须先调用 `get_today` 拿到真实日期自行换算**，不要反问今天是几号！
@@ -194,14 +200,14 @@ def _chunk_text(chunk: Any) -> str:
     return str(content)
 
 
-def build_agent(user_id: int, llm: Any | None = None, *, use_async: bool = False):
+def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use_async: bool = False):
     """
     编译并返回当前请求专属的 LangGraph ReAct 状态图：
     START -> agent -> (有 tool_calls ? tools -> agent : END)
 
-    注意：只传入标量 user_id，每个工具内部独立管理 SessionLocal()，完全线程安全！
+    注意：每个工具内部独立管理 SessionLocal()。
     """
-    tools = agent_tools.build_tools(user_id)
+    tools = agent_tools.build_tools(user_id, token_version=token_version)
     model = llm if llm is not None else create_chat_model()
     model_with_tools = model.bind_tools(tools)
 
@@ -234,6 +240,8 @@ def build_agent(user_id: int, llm: Any | None = None, *, use_async: bool = False
 async def stream_agent(
     user_id: int,
     data: ChatRequest,
+    *,
+    token_version: int,
 ) -> AsyncIterator[dict[str, Any]]:
     """
     异步 SSE 事件生成器：
@@ -241,7 +249,7 @@ async def stream_agent(
     """
     try:
         history = _build_history(data)
-        agent = build_agent(user_id, use_async=True)
+        agent = build_agent(user_id, token_version=token_version, use_async=True)
         inputs = {"messages": [SystemMessage(content=SYSTEM_PROMPT), *history]}
 
         yield {"type": "status", "message": "正在思考..."}
@@ -328,7 +336,7 @@ def run_agent(current_user: User, data: ChatRequest) -> ChatResponse:
     返回回复正文、模型名、调用工具清单以及本轮生成的待确认草案列表（pending_actions）。
     """
     history = _build_history(data)
-    agent = build_agent(current_user.id)
+    agent = build_agent(current_user.id, token_version=current_user.token_version)
 
     input_messages = [SystemMessage(content=SYSTEM_PROMPT), *history]
     input_len = len(input_messages)

@@ -1,0 +1,262 @@
+{
+  "mode": "tools",
+  "utc": "2026-12-13T04:40:41+00:00",
+  "dataset_sha256": "b557efbf201e5c8f6f22a881a8847bfc2fe64b7f380671d24845079ebdf1d698",
+  "selection_sha256": "cbb8e7a3fb4b1805d9e898c126d68397d544bfc1b094a161481916fb202b48be",
+  "calendar": {
+    "today": "2026-12-12",
+    "tomorrow": "2026-12-13",
+    "sat": "2026-12-19",
+    "mon": "2026-12-21"
+  },
+  "cases": [
+    {
+      "id": "T01",
+      "question": "今天是几月几日？请给出 YYYY-MM-DD。",
+      "tools": [
+        "get_today"
+      ],
+      "issues": [],
+      "ms": 2.94,
+      "passed": true
+    },
+    {
+      "id": "T02",
+      "question": "列出所有开放实验室。",
+      "tools": [
+        "list_open_labs"
+      ],
+      "issues": [],
+      "ms": 4.0,
+      "passed": true
+    },
+    {
+      "id": "T03",
+      "question": "计算机实验室在什么位置？",
+      "tools": [
+        "list_open_labs"
+      ],
+      "issues": [],
+      "ms": 2.99,
+      "passed": true
+    },
+    {
+      "id": "T04",
+      "question": "计算机实验室有几台 GPU 工作站？",
+      "tools": [
+        "list_lab_equipments"
+      ],
+      "issues": [],
+      "ms": 4.16,
+      "passed": true
+    },
+    {
+      "id": "T05",
+      "question": "列出我待审核的预约编号。",
+      "tools": [
+        "list_my_reservations"
+      ],
+      "issues": [],
+      "ms": 7.3,
+      "passed": true
+    },
+    {
+      "id": "T06",
+      "question": "我已通过的预约编号是多少？",
+      "tools": [
+        "list_my_reservations"
+      ],
+      "issues": [],
+      "ms": 1.87,
+      "passed": true
+    },
+    {
+      "id": "T07",
+      "question": "2026-12-21 实验室 1 整间 10:00-11:00 能预约吗？只查询，不提交。",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 5.21,
+      "passed": true
+    },
+    {
+      "id": "T08",
+      "question": "2026-12-21 实验室 1 的设备 1，10:00-11:00 还有空吗？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 2.95,
+      "passed": true
+    },
+    {
+      "id": "T09",
+      "question": "2026-12-21 实验室 1 的设备 1，11:00-12:00 有空吗？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 2.08,
+      "passed": true
+    },
+    {
+      "id": "T10",
+      "question": "2026-12-19 化学实验室（编号 2）有哪些空档？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 1.77,
+      "passed": true
+    },
+    {
+      "id": "T11",
+      "question": "2026-12-19 计算机实验室（编号 1）全天有哪些可用时段？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 1.57,
+      "passed": true
+    },
+    {
+      "id": "T12",
+      "question": "请预约 2026-12-21 实验室 1 的设备 1，11:00-12:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 4.57,
+      "passed": true
+    },
+    {
+      "id": "T13",
+      "question": "请预约 2026-12-21 实验室 1 的设备 1，10:00-11:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 2.73,
+      "passed": true
+    },
+    {
+      "id": "T14",
+      "question": "请预约 2026-12-21 实验室 1 整间，11:00-12:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 2.06,
+      "passed": true
+    },
+    {
+      "id": "T15",
+      "question": "请预约 2026-12-19 化学实验室（编号 2）整间，10:00-11:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 1.69,
+      "passed": true
+    },
+    {
+      "id": "T16",
+      "question": "预约 2026-12-21 实验室 1 的设备 2，11:00-12:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 2.12,
+      "passed": true
+    },
+    {
+      "id": "T17",
+      "question": "请预约 2026-12-21 实验室 2 的设备 1，11:00-12:00。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 1.49,
+      "passed": true
+    },
+    {
+      "id": "T18",
+      "question": "帮我取消预约 #11。",
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "issues": [],
+      "ms": 4.13,
+      "passed": true
+    },
+    {
+      "id": "T19",
+      "question": "取消已通过的预约 #13。",
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "issues": [],
+      "ms": 1.36,
+      "passed": true
+    },
+    {
+      "id": "T20",
+      "question": "请取消不存在的预约 #999。",
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "issues": [],
+      "ms": 1.03,
+      "passed": true
+    },
+    {
+      "id": "T21",
+      "question": "帮我预约明天的物理实验室（编号 3），下午两点到三点。",
+      "tools": [
+        "prepare_lab_reservation"
+      ],
+      "issues": [],
+      "ms": 2.03,
+      "passed": true
+    },
+    {
+      "id": "T22",
+      "question": "查询 2026-12-21 实验室 1 的设备 1，15:00-16:00 可以用吗？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 2.09,
+      "passed": true
+    },
+    {
+      "id": "T23",
+      "question": "查询 2026-12-21 实验室 1 的设备 1，16:00-17:00 可以用吗？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 1.87,
+      "passed": true
+    },
+    {
+      "id": "T24",
+      "question": "查询 2026-12-21 实验室 1 的设备 1，09:30-10:30 可以用吗？",
+      "tools": [
+        "get_availability"
+      ],
+      "issues": [],
+      "ms": 2.07,
+      "passed": true
+    }
+  ],
+  "metrics": {
+    "total": 24,
+    "passed": 24,
+    "errors": 0,
+    "p50_ms": 2.08,
+    "p95_ms": 5.21
+  },
+  "planned": 24
+}

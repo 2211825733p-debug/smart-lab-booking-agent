@@ -18,7 +18,7 @@
       <div class="chat-header-left">
         <el-icon :size="20" color="#409eff"><ChatDotRound /></el-icon>
         <span class="chat-title">AI 智能实验室助手</span>
-        <el-tag size="small" type="success" effect="plain">LangGraph Agent · SSE 流式</el-tag>
+        <el-tag size="small" type="success" effect="plain">{{ isDemoMode ? '演示模式 · 本地规则' : 'LangGraph Agent · SSE 流式' }}</el-tag>
       </div>
       <el-button
         size="small"
@@ -161,7 +161,9 @@
                           ? '执行失败'
                           : action.status === 'rejected'
                             ? '已取消'
-                            : '待你确认'
+                            : action.status === 'expired'
+                              ? '已过期'
+                              : '待你确认'
                     }}
                   </el-tag>
                 </div>
@@ -190,6 +192,7 @@
                     type="primary"
                     size="small"
                     :loading="action.submitting"
+                    :disabled="action.deadline <= now"
                     @click="handleConfirmAction(action)"
                   >
                     确认执行
@@ -202,7 +205,9 @@
                   >
                     放弃
                   </el-button>
-                  <span class="confirm-card-tip">服务端一次性校验 · 5 分钟内有效</span>
+                  <span class="confirm-card-tip"
+                    >剩余 {{ timeLeft(action.deadline) }} · 仅可使用一次</span
+                  >
                 </div>
               </div>
             </div>
@@ -259,6 +264,7 @@
 </template>
 
 <script setup>
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { aiChatStreamApi, confirmAiActionApi, rejectAiActionApi } from '@/api/ai'
@@ -269,6 +275,7 @@ const { userInfo } = useUser()
 
 // 预设快捷提问：覆盖「对话式智能预约」「实时查库」「查我的预约」「RAG 规章制度」
 const QUICK_PROMPTS = [
+  '明天的物理实验室有哪些空闲时段？',
   '帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验',
   '现在有哪些开放中的实验室？各自几点开关门？',
   '帮我查一下我目前的预约记录',
@@ -276,6 +283,27 @@ const QUICK_PROMPTS = [
 ]
 
 const messages = ref([])
+const now = ref(Date.now())
+
+function expireIfNeeded(action) {
+  if (action.status !== 'pending' || action.submitting) return true
+  if (action.deadline > Date.now()) return false
+  action.status = 'expired'
+  action.resultMessage = '确认单已过期，请重新生成。'
+  return true
+}
+
+function timeLeft(deadline) {
+  const seconds = Math.max(0, Math.ceil((deadline - now.value) / 1000))
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+}
+
+const timer = setInterval(() => {
+  now.value = Date.now()
+  for (const msg of messages.value) {
+    for (const action of msg.pendingActions || []) expireIfNeeded(action)
+  }
+}, 1000)
 const inputText = ref('')
 const sending = ref(false)
 const messageListRef = ref(null)
@@ -388,12 +416,13 @@ const sendMessage = async (presetText) => {
           assistantMsg.statusText = '工具执行完成，正在整理回复...'
         } else if (evt.type === 'action_confirm') {
           // 收到服务端下发的待确认草案卡片：必须由用户点击按钮才触发真实写库！
+          now.value = Date.now()
           assistantMsg.pendingActions.push(
             reactive({
               action_id: evt.action_id,
               action_type: evt.action_type,
               summary: evt.summary || {},
-              expires_in: evt.expires_in || 300,
+              deadline: now.value + (evt.expires_in ?? 300) * 1000,
               status: 'pending',
               submitting: false,
               resultMessage: ''
@@ -454,7 +483,7 @@ const sendMessage = async (presetText) => {
  * 点击确认卡片中的「确认执行」：调用后端一次性 Nonce 鉴权接口真正提交/取消预约
  */
 const handleConfirmAction = async (action) => {
-  if (action.submitting || action.status !== 'pending') return
+  if (expireIfNeeded(action)) return
   action.submitting = true
   try {
     const res = await confirmAiActionApi(action.action_id)
@@ -474,7 +503,7 @@ const handleConfirmAction = async (action) => {
  * 点击确认卡片中的「放弃」：通知服务端销毁该 Nonce
  */
 const handleRejectAction = async (action) => {
-  if (action.submitting || action.status !== 'pending') return
+  if (expireIfNeeded(action)) return
   action.submitting = true
   try {
     await rejectAiActionApi(action.action_id)
@@ -510,6 +539,7 @@ const handleClear = async () => {
 
 // 离开页面时自动断开尚未结束的 SSE 连接，防止内存与后端连接泄漏
 onBeforeUnmount(() => {
+  clearInterval(timer)
   handleStop()
 })
 </script>

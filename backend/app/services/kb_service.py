@@ -35,8 +35,8 @@ logger = logging.getLogger("uvicorn.error")
 # BGE 中文向量模型官方推荐的短查询检索指令前缀（文档入库时不加，仅查询时加）
 BGE_QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章："
 
-# 集合名称（换用 cosine 空间的新名称，与旧 L2 空间互不干扰）
-COLLECTION_NAME = "lab_kb_cosine"
+# 各模型使用独立的余弦索引，避免查询向量与旧模型的文档向量混用。
+COLLECTION_PREFIX = "lab_kb_cosine"
 
 # 全局懒加载单例与初始化互斥锁
 _init_lock = threading.Lock()
@@ -137,9 +137,10 @@ def get_collection() -> Collection:
         CHROMA_DIR.mkdir(parents=True, exist_ok=True)
 
         client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        model_key = hashlib.sha256(settings.EMBEDDING_MODEL_NAME.encode("utf-8")).hexdigest()[:16]
         # 显式指定余弦距离空间（hnsw:space=cosine），让 distance = 1 - cosine_similarity
         col = client.get_or_create_collection(
-            name=COLLECTION_NAME,
+            name=f"{COLLECTION_PREFIX}_{model_key}",
             embedding_function=get_embedding_fn(),
             metadata={"hnsw:space": "cosine"},
         )
@@ -174,7 +175,7 @@ def search_docs(
         min_score: 余弦相似度门槛（低于此值视为无关噪声直接丢弃，例如“今天天气怎么样”）
     """
     cleaned_query = (query or "").strip()
-    if not cleaned_query:
+    if not cleaned_query or top_k <= 0:
         return []
 
     col = get_collection()
@@ -182,8 +183,8 @@ def search_docs(
     if total_docs == 0:
         return []
 
-    # 先多取一点候选（最多 5 篇），再按相似度门槛过滤并截取 top_k
-    candidate_limit = min(5, total_docs)
+    # 小查询仍多取几个候选，同时允许调用方请求超过 5 篇文档。
+    candidate_limit = min(max(5, top_k), total_docs)
     query_with_instruction = f"{BGE_QUERY_INSTRUCTION}{cleaned_query}"
     res = col.query(
         query_texts=[query_with_instruction],

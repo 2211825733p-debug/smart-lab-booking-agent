@@ -5,7 +5,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ReservationCreateRequest(BaseModel):
@@ -42,6 +42,26 @@ class ReservationCreateRequest(BaseModel):
         except ValueError as exc:
             raise ValueError("时间格式无效，应为 00:00 到 23:59 之间的 HH:MM") from exc
         return value
+
+
+class AvailabilityQuery(BaseModel):
+    lab_id: int = Field(ge=1)
+    equipment_id: int | None = Field(default=None, ge=1)
+    date: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    start_time: str | None = Field(default=None, pattern=r"^[0-9]{2}:[0-9]{2}$")
+    end_time: str | None = Field(default=None, pattern=r"^[0-9]{2}:[0-9]{2}$")
+
+    @model_validator(mode="after")
+    def check_interval(self):
+        ReservationCreateRequest.validate_real_date(self.date)
+        if (self.start_time is None) != (self.end_time is None):
+            raise ValueError("请同时提供开始时间和结束时间")
+        if self.start_time is not None:
+            ReservationCreateRequest.validate_real_time(self.start_time)
+            ReservationCreateRequest.validate_real_time(self.end_time)
+            if self.start_time >= self.end_time:
+                raise ValueError("结束时间必须晚于开始时间")
+        return self
 
 
 class ReservationAuditRequest(BaseModel):

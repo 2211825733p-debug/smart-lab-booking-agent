@@ -12,6 +12,15 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=15
       mysql:
         image: mysql:8.0
         env:
@@ -47,13 +56,27 @@ jobs:
         working-directory: backend
         env:
           APP_ENV: dev
+          TEST_REDIS_URL: redis://127.0.0.1:6379/15
           DATABASE_URL: mysql+pymysql://root:ci_root_password@127.0.0.1:3306/lab_agent
           JWT_SECRET_KEY: ci-test-secret-key-at-least-32-chars-long-0001
           HF_HOME: /tmp/hf_cache
         run: |
+          python -c "import json; from app.main import app; assert app.version == json.load(open('../frontend/package.json'))['version'] == json.load(open('../frontend/package-lock.json'))['version']"
           python init_admin.py
           python init_demo_data.py
           pytest -v -m "not rag"
+
+      - name: Evaluate booking tools on isolated data
+        working-directory: backend
+        run: python -m evals tools
+
+      - name: Upload evaluation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: booking-tool-evaluation
+          path: backend/eval-reports/
+          if-no-files-found: ignore
 
   frontend-build:
     name: Frontend Vite Build
@@ -74,6 +97,7 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
+          npm test
           npm run build
 
   docker-build:
@@ -194,6 +218,13 @@ jobs:
           res_id = create_json["data"]["id"]
           print(f"[OK] Created reservation #{res_id} for {target_day} 09:00-10:00")
 
+          _, available_body = req(
+              f"http://127.0.0.1:5173/api/reservation/availability?lab_id={lab_id}&date={target_day}&start_time=09:00&end_time=10:00",
+              token=token,
+          )
+          slots = json.loads(available_body)["data"]
+          assert slots["available"] is False and len(slots["alternatives"]) == 3, slots
+
           _, list_body = req("http://127.0.0.1:5173/api/reservation/list?only_mine=true", token=token)
           list_json = json.loads(list_body)
           assert any(r["id"] == res_id for r in list_json["data"]["list"]), list_json
@@ -212,3 +243,23 @@ jobs:
       - name: Tear down Compose stack and volumes
         if: always()
         run: docker compose down -v --remove-orphans
+
+  release:
+    name: Publish v0.2.0 after checks
+    needs: [backend-tests, frontend-build, docker-build]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: v0.2.0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish this tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create v0.2.0 --target "$GITHUB_SHA" --title "v0.2.0 · 空闲查询、预约推荐与 AI 评测" --notes-file docs/releases/v0.2.0.md

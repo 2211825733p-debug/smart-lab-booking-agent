@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.common.response import Response
 from app.database import get_db
-from app.dependencies.auth import get_current_admin, get_current_user
+from app.dependencies.auth import get_current_admin, get_current_admin_for_write, get_current_user
 from app.models.user import User
 from app.schemas.equipment import EquipmentCreateRequest, EquipmentUpdateRequest
 from app.services import equipment_service
@@ -38,7 +38,7 @@ def get_equipment_list(
 @router.post("", summary="新增设备（仅管理员）")
 def create_equipment(
     data: EquipmentCreateRequest,
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
     """管理员新增实验室设备。"""
@@ -54,7 +54,9 @@ def update_equipment(
     db: Session = Depends(get_db),
 ):
     """管理员更新设备信息。"""
-    result = equipment_service.update_equipment(db, equipment_id, data)
+    result = equipment_service.update_equipment(
+        db, equipment_id, data, admin_session=(current_admin.id, current_admin.token_version)
+    )
     return Response.success(data=result, message="更新设备成功")
 
 
@@ -65,5 +67,7 @@ def delete_equipment(
     db: Session = Depends(get_db),
 ):
     """管理员删除设备。"""
-    equipment_service.delete_equipment(db, equipment_id)
+    equipment_service.delete_equipment(
+        db, equipment_id, admin_session=(current_admin.id, current_admin.token_version)
+    )
     return Response.success(message="删除设备成功")

@@ -30,6 +30,18 @@ services:
       timeout: 5s
       retries: 20
 
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
   backend:
     image: smart-lab-booking-backend:local
     build:
@@ -40,7 +52,10 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
+      REDIS_URL: redis://redis:6379/0
       APP_ENV: ${APP_ENV:-dev}
       DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-123456}@mysql:3306/lab_agent
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-to-a-32-char-random-secret-key}
@@ -94,6 +109,7 @@ services:
       - "5173:80"
 
 volumes:
+  redis_data:
   mysql_data:
   backend_uploads:
   backend_chroma:

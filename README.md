@@ -1,44 +1,37 @@
-<div align="center">
-
-# 🧪 智能实验室预约系统（Smart Lab Booking Agent）
-
-**基于 FastAPI + LangGraph + ChromaDB RAG + Vue 3 的全栈 AI 智能实验室预约与管理系统**
+# 智能实验室预约系统 · Smart Lab Booking Agent
 
 [![CI](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/ci.yml)
 [![GitHub Pages](https://github.com/2211825733p-debug/smart-lab-booking-agent/actions/workflows/pages.yml/badge.svg)](https://2211825733p-debug.github.io/smart-lab-booking-agent/)
-[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)](https://langchain-ai.github.io/langgraph/)
-[![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1)
 
-> **🌐 在线演示网站（1 秒免安装直达体验）：[https://2211825733p-debug.github.io/smart-lab-booking-agent/](https://2211825733p-debug.github.io/smart-lab-booking-agent/)**  
-> 支持学生/管理员一键登录、预约提交与冲突拦截、审批流与 AI 确认卡片演示（基于浏览器 `localStorage` 沙盒）；完整 MySQL 并发锁与真实大模型部署请见下方 [快速启动](#-快速启动)。
+**选实验室、查空档、预约设备。** 目标时段已满时，系统找出最多三个等长空档。学生核对时间和设备后确认提交，管理员在同一套系统中审核。
 
-> **English Summary:** A full-stack AI-assisted laboratory & equipment booking system built with **FastAPI, SQLAlchemy 2.0, MySQL, LangGraph, ChromaDB (RAG), and Vue 3**. Features pessimistic row-locking conflict detection, closure-scoped Agent tools with server-side one-time confirmation nonces, SSE token/tool streaming, JWT `token_version` revocation, Docker Compose setup, and GitHub Actions CI (MySQL pytest + Vite build + Docker Compose full-stack smoke test). Live frontend interactive preview available via GitHub Pages.
+[打开在线演示](https://2211825733p-debug.github.io/smart-lab-booking-agent/) · [在 Codespaces 运行全栈](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1) · [v0.2.0 更新说明](docs/releases/v0.2.0.md) · [评测报告](docs/evaluation/README.md)
 
-[流程演示](#-真实-ai-预约完整流程演示约-30-秒) · [核心功能](#-核心功能与用户流程) · [快速启动](#-快速启动) · [界面截图](#-更多真实界面截图) · [测试与 CI](#-自动化测试与-ci) · [系统架构](#-系统架构与关键工程实现) · [学习资料](#-随仓开源的学习与面试资料)
+## 试一次预约冲突
 
-</div>
+1. 打开演示，点击「一键体验学生端」，进入「AI 智能助手」。如果之前改动过示例数据，可以先重置。
+2. 输入「明天的物理实验室有哪些空闲时段？」。初始数据中，明天 14:00 至 15:30 已有设备预约。
+3. 输入「帮我预约明天 14:00-15:00 的物理实验室」。查看推荐时间，再选一个空档生成确认卡。只有点击「确认执行」才会提交。
 
----
+| 运行方式 | 适合体验的内容 |
+|---|---|
+| GitHub Pages | 学生与管理员切换、时段冲突、审核和确认卡。数据保存在当前浏览器，助手按本地规则响应。 |
+| Docker Compose / Codespaces | Vue 3、FastAPI、MySQL、Redis、LangGraph 与 ChromaDB。普通预约无需模型密钥，真实对话需配置模型服务。 |
 
-## 🎬 真实 AI 预约完整流程演示（约 30 秒）
+## 工程重点
 
-> 录制自本地真实运行界面（演示账号 `student`）：自然语言查询开放实验室与设备 → 发起预约请求 → LangGraph 调用 `prepare_lab_reservation` 生成服务端待确认卡片（不直写库）→ 用户显式点击「确认执行」完成提交 → 跳转「我的预约」验证落库与「待审核」状态。
+- **并发预约**。用 InnoDB 行锁串行化同一资源的写入，按时间区间内的同时占用峰值计算可用台数。相邻时段可以连续预约。
+- **助手与确认**。8 个工具分别负责查询、知识库检索和生成草案。SSE 推送工具进度与回答。确认单绑定用户和登录会话，五分钟后失效。
+- **可复现评测**。[24 项工具检查](docs/evaluation/tools.md)和[独立检索复核](docs/evaluation/holdout/rag.md)分别记录结果和耗时。真实模型的回答需要单独评测。
+
+## 流程演示
+
+以下录屏展示学生从对话生成草案到查看待审核记录的流程。
 
 <p align="center">
   <img src="docs/screenshots/ai-booking-demo.gif" alt="AI 预约完整流程演示" width="88%" />
 </p>
-
----
-
-## ✨ 核心功能与用户流程
-
-- **学生端**：浏览开放中的实验室与设备 → 提交整间实验室或单台设备预约（自动检测时间段冲突与整室/设备互斥）→ 在「我的预约」跟踪状态或取消待审核预约 → 在「AI 智能助手」用自然语言查规章、查实时空闲资源、发起预约或取消草案。
-- **管理员端**：查看全站聚合统计看板 → 管理用户（含密码重置与防自锁保护）、实验室与设备 → 在「预约审核管理」集中通过或拒绝待审核预约 → 超过结束时间仍未审核的预约由后台定时任务自动过期释放。
-- **AI 智能体安全闭环**：结合本地中文规章知识库（ChromaDB + `BAAI/bge-small-zh-v1.5`）与实时数据库工具（LangGraph），通过 SSE 流式呈现思考与工具调用过程；涉及提交或取消预约的写操作**只生成 5 分钟有效的服务端一次性确认卡片**，经用户亲自点击「确认执行」后才写入 MySQL。
 
 ---
 
@@ -49,7 +42,7 @@
 > - **开启 AI 智能助手**：填入任意 OpenAI 兼容接口（如 DeepSeek、通义千问 DashScope、硅基流动等）的 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 即可。
 > - **首次 RAG 向量模型下载**：后端启动后会在后台异步预热（不阻塞 `/api/health` 与传统预约登录），首次加载需联网下载 `BAAI/bge-small-zh-v1.5`（约 95 MB）并缓存至 `HF_HOME` 离线复用；如在离线或 CI 环境运行，可设 `RAG_WARMUP_ON_STARTUP=false` 延迟到首次检索时加载。
 
-### 方式零：GitHub Pages 在线演示网站（推荐访客 1 秒体验界面与流程）
+### 在线演示
 
 无需注册登录 GitHub、无需等待容器启动，点击链接即可直接在浏览器体验全部界面、权限切换、时段冲突检测、预约审核与模拟 AI 对话确认卡片：
 
@@ -73,7 +66,7 @@ docker compose up -d backend
 
 ### 方式二：Docker Compose 一键启动（推荐本机运行）
 
-无需本地安装 Python、Node 或 MySQL，一条命令拉起 MySQL 8.0 + FastAPI + Vue/Nginx（首次启动自动建库并写入演示账号与示例实验室/设备）：
+无需本地安装 Python、Node 或 MySQL，一条命令拉起 MySQL 8.0 + Redis + FastAPI + Vue/Nginx（首次启动自动建库并写入演示账号与示例实验室/设备）：
 
 ```bash
 # 1. 克隆仓库
@@ -154,25 +147,32 @@ npm run dev
 
 ---
 
+## AI 评测与复现
+
+[评测结果及运行方法](docs/evaluation/README.md) · [工具明细](docs/evaluation/tools.md) · [检索复测](docs/evaluation/rag.md) · [独立复核](docs/evaluation/holdout/rag.md)
+
+本地工具回归通过 24/24。保持向量检索阈值 0.45，整理两篇知识文档后，同一批领域问题首位命中从 11/12 提升到 12/12，独立复核的 8 条领域问题和 2 条无关问题也通过。上述结果来自固定参数和本地向量检索。真实对话模型的工具选择、回答规则和首段文本耗时需单独执行 live 模式。
+
 ## 🧪 自动化测试与 CI
 
 本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)，每次推送到 `main` 或发起 PR 时自动并行执行 3 个检查（见顶部实时 CI 徽章）：
-1. **Backend pytest (MySQL 8.0)**：拉起 MySQL 8.0 容器，初始化演示数据并运行 10 项核心后端测试（`pytest -v -m "not rag"`）；
-2. **Frontend Vite Build**：在 Node.js 22 下执行 `npm ci && npm run build`；
-3. **Docker Compose & Full-Stack Smoke**：校验 `docker compose config --quiet`，使用 Buildx 构建 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像（`push: false`），并实际启动 MySQL 8.0 + FastAPI + Vue/Nginx 全栈（无大模型 Key、`RAG_WARMUP_ON_STARTUP=false`）端到端验证 `/api/health`、前端首页、经 Nginx 登录演示账号 `student`、查询实验室、提交预约与取消预约闭环。
+1. **Backend pytest (MySQL 8.0)**：拉起 MySQL 8.0 与 Redis，初始化演示数据，运行独立工具评测和核心后端测试（`pytest -v -m "not rag"`）；
+2. **Frontend Vite Build**：在 Node.js 22 下执行 `npm ci && npm test && npm run build`；
+3. **Docker Compose & Full-Stack Smoke**：校验 `docker compose config --quiet`，使用 Buildx 构建 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像（`push: false`），并实际启动 MySQL 8.0 + Redis + FastAPI + Vue/Nginx 全栈（无大模型 Key、`RAG_WARMUP_ON_STARTUP=false`）端到端验证 `/api/health`、前端首页、经 Nginx 登录演示账号 `student`、查询实验室、提交预约与取消预约闭环。
 
 本地复现命令：
 
 ```bash
-# 后端全量测试（11 项，包含需要本地 BGE 模型的 RAG 中文语义召回用例）
+# 后端全量测试（仅在专用测试库执行，包含需要本地 BGE 模型的 RAG 中文语义召回用例）
 cd backend
 pytest -v
 
-# 仅运行不依赖本地向量模型的 10 项核心测试（与 GitHub Actions CI 一致）
+# 仅运行不依赖本地向量模型的核心测试（与 GitHub Actions CI 一致）
 pytest -v -m "not rag"
 
-# 前端生产打包
-cd frontend
+# 前端测试与生产打包
+cd ../frontend
+npm test
 npm run build
 ```
 
@@ -185,16 +185,16 @@ npm run build
 ### 1. 分层架构
 
 ```mermaid
-flowchart LR
+flowchart TD
     User["浏览器 (Vue 3 + Element Plus)"] --> Router["路由守卫 (JWT + Admin RBAC)"]
     Router --> Net["Axios 拦截器 / fetch SSE 流解析"]
     Net --> Proxy["Vite 代理 / Nginx (/api, /uploads)"]
     Proxy --> API["FastAPI 路由 + 4层全局异常处理"]
     API --> Auth["JWT + token_version 实时鉴权"]
     Auth --> Biz["Service 单一业务真源"]
-    Auth --> Agent["LangGraph StateGraph (7 闭包短连接工具)"]
+    Auth --> Agent["LangGraph StateGraph (8 个工具)"]
     Agent --> RAG[("ChromaDB + BGE-small-zh")]
-    Agent --> Confirm["服务端一次性 Nonce 确认闸门"]
+    Agent --> Confirm["一次性确认单 · Redis 或单进程内存"]
     Confirm --> Biz
     Biz --> MySQL[("MySQL (InnoDB 行锁)")]
 ```
@@ -223,17 +223,24 @@ sequenceDiagram
 ```
 
 ### 3. 核心工程要点速览
-- **并发预约与统一锁顺序**：`create_reservation`、`update_equipment`、`update_lab` 遵循 `labs → equipments → reservations` 的升序加锁约定，配合左闭右开 `[s1, e1)` 区间判定与整间/设备交叉互斥，防止并发超卖与死锁。
+- **并发预约与统一锁顺序**：`create_reservation`、`update_equipment`、`update_lab` 遵循 `labs → equipments → reservations` 的升序加锁约定，配合左闭右开 `[s1, e1)` 区间判定与整间/设备交叉互斥，避免超卖并降低死锁概率。
 - **查询治理**：设备列表、预约列表及首页近期动态统一使用 `joinedload` 预加载关联表，避免列表页 N+1 / 3N+1 查询。
-- **LangGraph 并行工具隔离**：`build_tools(user_id)` 仅捕获标量 `user_id`，每个数据库工具独立借还 `SessionLocal()`，避免 `ToolNode` 并行执行时共享同步 ORM Session。
+- **LangGraph 并行工具隔离**：`build_tools` 捕获用户编号和会话版本，每个数据库工具独立借还 `SessionLocal()`，避免 `ToolNode` 并行执行时共享同步 ORM Session。
 - **会话安全与输入防护**：`users.token_version` 使用 SQL 表达式 `token_version + 1` 原子递增；密码按 UTF-8 72 字节校验；Markdown 输出经 `marked + DOMPurify` 清洗；公开图片上传校验扩展名/MIME 配对及 16 字节文件头魔数。
 
 ---
 
-## ⚠️ 当前单进程部署边界说明
+## 查询空档与冲突推荐
 
-为了保持教学与本地复现的轻量性，当前默认实现面向**单进程部署**，若要扩展至多 Worker / 多实例公网生产环境，建议按以下路径演进：
-1. **待确认票据持久化**：`backend/app/services/action_confirm_service.py` 当前将待确认 Nonce 存于进程内内存字典，进程重启或多 Worker 之间不会共享；生产多实例需迁移至 **Redis（SETEX + Lua 原子校验消费）或 MySQL 持久化表**。
+登录后在预约弹窗选择日期，查看当天可用区间。设备余量显示整个连续区间内的最低可用台数。选择冲突时段后，点击推荐只会填入表单，最终提交仍会重新检查。也可问助手“明天的物理实验室有哪些空闲时段？”。
+
+- `GET /api/reservation/availability` 接收 `lab_id` 和 `date`（YYYY-MM-DD），可选 `equipment_id`。同时传入 `start_time` 和 `end_time`（HH:MM）会校验指定区间。
+- `windows` 返回当天可用区间，`available` 表示所选时段能否预约。冲突时 `alternatives` 最多返回三项，优先当天距离期望起点最近的同等时长空档，同距离优先较晚时段。当天数量不足再按时间顺序向后查询六天。备选之间可重叠，不会预留库存。
+- 真实 Agent 调用 `get_availability`。GitHub Pages 使用浏览器本地演示数据模拟同样的规则。
+
+## 部署与确认单
+
+1. **跨实例确认**。Compose 默认启动内网 Redis 7.4，启用 AOF 和数据卷。裸机运行需先安装更新后的 `backend/requirements.txt`。设置 `REDIS_URL` 时，所有后端实例使用同一个 Redis 数据库，五分钟内确认和放弃只允许一次。Redis 不可用时返回错误，避免不同实例产生独立草案。未设置地址时保留单进程内存模式。确认单先消费再写入 MySQL，提交失败需重新生成。CI 使用 `TEST_REDIS_URL` 指向专用测试库。
 2. **后台过期定时扫描**：当前在 FastAPI `lifespan` 中启动 60 秒轮询协程，多 Worker 部署会重复扫描；生产环境建议拆分为独立定时任务进程，或结合 MySQL `GET_LOCK` / Redis 分布式锁确保单实例执行。
 3. **入口限流与迁移**：公网暴露前建议在 Nginx/网关层增加登录、上传与 AI 接口限流及用户配额，并使用 Alembic 管理数据库结构迁移。
 
@@ -244,13 +251,13 @@ sequenceDiagram
 ```text
 smart-lab-booking-agent/
 ├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Docker Compose 全栈冒烟）
-├── docker-compose.yml           # MySQL + FastAPI + Vue/Nginx 一键编排
+├── docker-compose.yml           # MySQL + Redis + FastAPI + Vue/Nginx 一键编排
 ├── backend/
 │   ├── app/                     # FastAPI 分层源码（api / schemas / services / models / dependencies / common / utils）
 │   ├── data/kb/                 # RAG 实验室规章制度 Markdown（预约规则 / 安全规范 / 开放时间 / 设备使用）
-│   └── tests/                   # 11 项 pytest 回归测试套件
+│   └── tests/                   # pytest 回归测试套件
 ├── frontend/                    # Vue 3 + Element Plus + Vite 8（含 SSE 流式解析、DOMPurify、分包构建与 Nginx 配置）
-├── docs/screenshots/            # 真实界面截图与 30 秒 AI 预约流程动图
+├── docs/screenshots/            # 真实界面截图与预约流程动图
 └── notes/                       # 随仓开源学习与面试资料
 ```
 

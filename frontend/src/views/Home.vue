@@ -20,7 +20,7 @@
             </el-tag>
             · AI Agent 状态：
             <el-tag :type="stats.ai_configured ? 'success' : 'warning'" size="small">
-              {{ stats.ai_configured ? '已配置就绪（SSE 流式）' : '待配置 .env API Key' }}
+              {{ isDemoMode ? '本地规则模拟' : stats.ai_configured ? '已配置模型服务' : '待配置模型服务' }}
             </el-tag>
           </div>
         </div>
@@ -166,6 +166,7 @@
 </template>
 
 <script setup>
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getDashboardStatsApi } from '@/api/dashboard'
@@ -267,16 +268,16 @@ const shortcuts = computed(() => {
 
 const FEATURES = [
   {
-    title: '🔒 预约核心与并发防超卖',
-    desc: '7 重合法性校验、半开区间冲突算法、整间/设备交叉互斥、父行悲观锁与过期自动释放。'
+    title: '查看空闲时段',
+    desc: '选择日期即可查看实验室空档和设备余量。整间已被预约时，室内设备也会被占用。'
   },
   {
-    title: '📚 本地中文 RAG 知识库',
-    desc: 'ChromaDB 余弦向量检索 + 本地 BGE 中文模型 + MD5 增量同步，规章问答有据可依。'
+    title: '查找替代时段',
+    desc: '时间冲突时，优先推荐当天的等长空档，最多显示三个。点击推荐后仍可修改时间。'
   },
   {
-    title: '🤖 LangGraph 流式智能体',
-    desc: '闭包鉴权 7 业务工具 + 写操作二次确认 + SSE 过程可见打字机输出与一键停止生成。'
+    title: '核对后再提交',
+    desc: '在助手里提出预约或取消申请，核对编号和时段后点击确认。确认卡五分钟内有效。'
   }
 ]
 

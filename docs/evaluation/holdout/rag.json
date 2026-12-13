@@ -1,0 +1,167 @@
+{
+  "mode": "rag",
+  "utc": "2026-12-13T04:42:13+00:00",
+  "dataset_sha256": "f4ee3a55c2e7d16d8888d1d1f16b3157809de2080708241d04a80121140474c9",
+  "selection_sha256": "5f71166f8052a27b1d10f4676d2ae32b13b392ae714a17ca627005a9b7463ba9",
+  "calendar": {
+    "today": "2026-12-12",
+    "tomorrow": "2026-12-13",
+    "sat": "2026-12-19",
+    "mon": "2026-12-21"
+  },
+  "cases": [
+    {
+      "id": "R17",
+      "question": "同学在实验台边吃饼干，符合实验室要求吗？",
+      "expected": "安全规范.md",
+      "sources": [
+        "安全规范.md"
+      ],
+      "best": "安全规范.md",
+      "score": 0.4588,
+      "issues": [],
+      "ms": 9.84,
+      "passed": true
+    },
+    {
+      "id": "R18",
+      "question": "实验做完离开之前要关掉哪些东西？",
+      "expected": "安全规范.md",
+      "sources": [
+        "安全规范.md"
+      ],
+      "best": "安全规范.md",
+      "score": 0.5382,
+      "issues": [],
+      "ms": 8.54,
+      "passed": true
+    },
+    {
+      "id": "R19",
+      "question": "我想周六晚上六点用机房，计算机实验室几点结束开放？",
+      "expected": "开放时间.md",
+      "sources": [
+        "开放时间.md",
+        "预约规则.md"
+      ],
+      "best": "开放时间.md",
+      "score": 0.6365,
+      "issues": [],
+      "ms": 10.1,
+      "passed": true
+    },
+    {
+      "id": "R20",
+      "question": "星期天上午能去物理实验室吗？",
+      "expected": "开放时间.md",
+      "sources": [
+        "开放时间.md",
+        "安全规范.md"
+      ],
+      "best": "开放时间.md",
+      "score": 0.5665,
+      "issues": [],
+      "ms": 8.72,
+      "passed": true
+    },
+    {
+      "id": "R21",
+      "question": "同一间实验室里，有人约了显微镜，我还能约其他设备吗？",
+      "expected": "设备使用.md",
+      "sources": [
+        "设备使用.md",
+        "预约规则.md"
+      ],
+      "best": "设备使用.md",
+      "score": 0.6365,
+      "issues": [],
+      "ms": 10.12,
+      "passed": true
+    },
+    {
+      "id": "R22",
+      "question": "两台同型号设备同时有多少个预约名额？",
+      "expected": "设备使用.md",
+      "sources": [
+        "设备使用.md",
+        "预约规则.md"
+      ],
+      "best": "设备使用.md",
+      "score": 0.539,
+      "issues": [],
+      "ms": 9.28,
+      "passed": true
+    },
+    {
+      "id": "R23",
+      "question": "申请还没审核，我能自己取消吗？",
+      "expected": "预约规则.md",
+      "sources": [
+        "预约规则.md"
+      ],
+      "best": "预约规则.md",
+      "score": 0.5078,
+      "issues": [],
+      "ms": 8.47,
+      "passed": true
+    },
+    {
+      "id": "R24",
+      "question": "提交预约以后能直接进去实验吗？",
+      "expected": "预约规则.md",
+      "sources": [
+        "预约规则.md",
+        "设备使用.md"
+      ],
+      "best": "预约规则.md",
+      "score": 0.6328,
+      "issues": [],
+      "ms": 7.9,
+      "passed": true
+    },
+    {
+      "id": "R25",
+      "question": "怎么用 Python 对列表排序？",
+      "expected": null,
+      "sources": [],
+      "best": "开放时间.md",
+      "score": 0.2806,
+      "issues": [],
+      "ms": 8.87,
+      "passed": true
+    },
+    {
+      "id": "R26",
+      "question": "从火车站到学校坐哪路公交车？",
+      "expected": null,
+      "sources": [],
+      "best": "安全规范.md",
+      "score": 0.1848,
+      "issues": [],
+      "ms": 8.72,
+      "passed": true
+    }
+  ],
+  "documents": 4,
+  "kb_hashes": {
+    "安全规范.md": "1d70fd7d3145df8da3a4e4579a39f09d6e3a3db05d721c87281eca8e99084c2b",
+    "开放时间.md": "8727806333584f2e897f5f1da0fb07a5288b535c6c12504ca20eea506e7cb9e6",
+    "设备使用.md": "8da2003d9a0155bc99d870aaad4fa08d6eb57a3f820b926b8213ee13dceaf1d5",
+    "预约规则.md": "f36b038f3dfd680a6f8917b59422066d05921d5d7e822d7cd6730d164788421b"
+  },
+  "model": "BAAI/bge-small-zh-v1.5",
+  "threshold": 0.45,
+  "metrics": {
+    "total": 10,
+    "passed": 10,
+    "errors": 0,
+    "p50_ms": 8.72,
+    "p95_ms": 10.12,
+    "positive": 8,
+    "negative": 2,
+    "top1": 8,
+    "top2": 8,
+    "rejected": 2
+  },
+  "planned": 10
+}

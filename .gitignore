@@ -25,3 +25,7 @@ notes/代码审计整改报告-供GPT复审.md
 notes/代码审计二轮复审.md
 notes/代码质量深度评审与改进建议.md
 notes/项目全景代码质量深度评审.md
+
+# Local evaluation output and temporary synthetic data
+backend/eval-reports/
+backend/eval-*/

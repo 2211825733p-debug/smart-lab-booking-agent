@@ -8,12 +8,25 @@ from sqlalchemy.orm import Session
 
 from app.common.response import Response
 from app.database import get_db
-from app.dependencies.auth import get_current_admin, get_current_user
+from app.dependencies.auth import (
+    get_current_admin_for_write,
+    get_current_user,
+    get_current_user_for_role_read,
+)
 from app.models.user import User
-from app.schemas.reservation import ReservationAuditRequest, ReservationCreateRequest
-from app.services import reservation_service
+from app.schemas.reservation import AvailabilityQuery, ReservationAuditRequest, ReservationCreateRequest
+from app.services import availability, reservation_service
 
 router = APIRouter(prefix="/reservation", tags=["预约管理"])
+
+
+@router.get("/availability", summary="查询当天连续空档及同等时长的可选时段")
+def get_availability(
+    query: AvailabilityQuery = Query(),
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return Response.success(data=availability.search(db, query))
 
 
 @router.get("/list", summary="分页查询预约列表（学生看本人 / 管理员看全站或本人）")
@@ -27,7 +40,7 @@ def list_reservations(
     only_mine: bool = Query(
         default=False, description="管理员传 true 时仅查看自己的预约；学生始终只能看自己的"
     ),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_for_role_read),
     db: Session = Depends(get_db),
 ):
     """分页查询预约记录，使用三表 joinedload 预加载关联中文名称。"""
@@ -74,10 +87,10 @@ def cancel_reservation(
 def audit_reservation(
     data: ReservationAuditRequest,
     reservation_id: int = Path(..., ge=1, description="预约记录 ID"),
-    _admin: User = Depends(get_current_admin),
+    _admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
-    """仅管理员可调用（学生调用会被 get_current_admin 返回 403），仅待审核预约可审核。"""
+    """在写事务内复核管理员权限，仅待审核预约可审核。"""
     result = reservation_service.audit_reservation(db, reservation_id, data.status)
     msg = "审核已通过" if data.status == 1 else "已拒绝该预约申请"
     return Response.success(data=result, message=msg)

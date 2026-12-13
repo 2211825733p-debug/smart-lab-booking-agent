@@ -10,7 +10,7 @@ AI 智能助手 API 路由模块（生产级并发与安全加固完全体！）
 
 🔥 相比第 25 章初版再进一步加固（修复审计发现 #1、#4、#7）：
 - `/chat/stream` 不再在整条 SSE 长连接期间一直霸占 1 条 MySQL 连接，也不在事件循环里同步调 `db.get`：
-  1) 生成器开头用 `await asyncio.to_thread(_is_user_active, user_id)` 非阻塞核对账号状态；
+  1) 生成器开头在线程池核对账号状态和会话版本；
   2) 随后每次工具调用自己独立短借/快还 `SessionLocal()`，高并发下绝不耗尽数据库连接池！
 - 写操作彻底收口到 `/actions/{action_id}/confirm`，大模型无法绕过用户显式点击直接改库！
 """
@@ -37,11 +37,11 @@ def _sse_frame(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _is_user_active(user_id: int) -> bool:
-    """在独立线程池 + 独立短会话中核对账号仍存在且未被禁用，绝不阻塞异步事件循环。"""
+def _is_session_active(user_id: int, token_version: int) -> bool:
+    """在独立数据库会话中核对账号状态和会话版本。"""
     with SessionLocal() as db:
         user = db.get(User, user_id)
-        return user is not None and user.status == 1
+        return user is not None and user.status == 1 and user.token_version == token_version
 
 
 @router.post("/chat", summary="LangGraph 智能预约 Agent 同步对话（需登录）")
@@ -63,19 +63,20 @@ async def ai_chat_stream(
     SSE 流式对话接口（text/event-stream）：
     边执行 LangGraph 工具链边实时推送 status / tool_start / tool_end / action_confirm / token / done / error 事件。
     """
-    # 只保留纯标量 user_id，不向生成器传递任何 ORM 实例或 Depends(get_db) 会话
+    # 只向流式生成器传入用户 ID 和会话版本。
     user_id = current_user.id
+    token_version = current_user.token_version
 
     async def event_gen():
         # 放入线程池执行同步 DB 核对，绝不阻塞 FastAPI 事件循环！
-        active = await asyncio.to_thread(_is_user_active, user_id)
+        active = await asyncio.to_thread(_is_session_active, user_id, token_version)
         if not active:
             yield _sse_frame(
-                {"type": "error", "message": "当前账号不存在或已被禁用，请重新登录"}
+                {"type": "error", "message": "当前登录会话已失效，请重新登录"}
             )
             return
 
-        async for event in agent_service.stream_agent(user_id, data):
+        async for event in agent_service.stream_agent(user_id, data, token_version=token_version):
             yield _sse_frame(event)
 
     return StreamingResponse(

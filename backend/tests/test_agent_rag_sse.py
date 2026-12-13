@@ -1,8 +1,8 @@
 """
 RAG 知识库、LangGraph 并行工具隔离、服务端二次确认闸门与 SSE 流式协议测试（backend/tests/test_agent_rag_sse.py）
 覆盖审计项：
-1. 7 工具闭包零暴露 user_id（防 Prompt 注入越权）
-2. 多线程并发调用同一 build_tools(user_id) 实例的 DB 工具：每工具独立 SessionLocal 零冲突（审计 #4）
+1. 8 工具闭包零暴露 user_id（防 Prompt 注入越权）
+2. 多线程并发调用同一工具集的 DB 工具：每工具独立 SessionLocal 零冲突（审计 #4）
 3. Agent 写操作服务端二次确认闸门（审计 #1）：
    - 调 prepare_lab_reservation 绝不直接写 reservations 表！
    - 跨用户确认返回 403 且不销毁本人确认单！
@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chromadb.api.types import EmbeddingFunction
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
@@ -28,7 +29,7 @@ from app.database import SessionLocal
 from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.models.user import User
-from app.services import agent_service, agent_tools, kb_service
+from app.services import action_confirm_service, agent_service, agent_tools, kb_service
 from tests.conftest import asgi_raw_request, asgi_request, login_and_get_token
 
 
@@ -42,24 +43,25 @@ def _parse_sse_frames(raw_text: str) -> list[dict]:
 
 
 def test_agent_tools_zero_user_id_and_parallel_session_isolation():
-    """验证 7 工具零暴露 user_id，且多线程并发调用共享工具集各自独立 SessionLocal 零报错。"""
+    """验证 8 工具零暴露 user_id，且多线程并发调用共享工具集各自独立 SessionLocal 零报错。"""
     db = SessionLocal()
     try:
         student = db.query(User).filter(User.username == "student").first()
         lab = db.query(Lab).filter(Lab.status == 1).order_by(Lab.id.asc()).first()
         assert student and lab
-        student_id, lab_id = student.id, lab.id
+        student_id, token_version, lab_id = student.id, student.token_version, lab.id
     finally:
         db.close()
 
-    tools = agent_tools.build_tools(student_id)
-    assert len(tools) == 7
+    tools = agent_tools.build_tools(student_id, token_version=token_version)
+    assert len(tools) == 8
     tool_map = {t.name: t for t in tools}
 
     # 1. 安全审计：任何工具都不得暴露 user_id 参数
     for t in tools:
         props = t.args_schema.model_json_schema().get("properties", {}) if t.args_schema else {}
         assert "user_id" not in props, f"工具 {t.name} 不得暴露 user_id"
+        assert "token_version" not in props, f"工具 {t.name} 不得暴露 token_version"
 
     # 2. 模拟 ToolNode 多线程并行执行多个 DB 工具（验证无共享 Session 竞态！）
     def call_labs(_):
@@ -198,9 +200,15 @@ def test_server_side_action_confirmation_gate_and_sse_stream():
         _, _, cross_res = asgi_request("POST", f"/api/ai/actions/{action_id}/confirm", token=adm_token)
         assert cross_res["code"] == 403
 
-        # 关键断言 3：本人（student）点击确认 -> 真正写库成功！
-        _, _, ok_res = asgi_request("POST", f"/api/ai/actions/{action_id}/confirm", token=stu_token)
-        assert ok_res["code"] == 200, ok_res
+        # 关键断言 3：本人并发点击确认，只允许一次写库。
+        def confirm():
+            return asgi_request("POST", f"/api/ai/actions/{action_id}/confirm", token=stu_token)[2]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(confirm) for _ in range(2)]
+            responses = [request.result() for request in pending]
+        assert sorted(response["code"] for response in responses) == [200, 404], responses
+        ok_res = next(response for response in responses if response["code"] == 200)
         res_id = ok_res["data"]["reservation"]["id"]
         created_ids.append(res_id)
 
@@ -237,3 +245,107 @@ def test_rag_chinese_semantic_recall_and_noise_rejection():
 
     # 无关闲聊应被 0.45 门槛拦截
     assert kb_service.search("今天中午吃红烧肉还是麻辣烫？") == ""
+
+
+def test_rag_rebuilds_for_a_different_embedding_model(tmp_path, monkeypatch):
+    class TestEmbedding(EmbeddingFunction):
+        def __init__(self, dimension):
+            self.dimension = dimension
+
+        def __call__(self, input):
+            return [[1.0] + [0.0] * (self.dimension - 1) for _ in input]
+
+        @staticmethod
+        def name():
+            return "test_embedding"
+
+        def get_config(self):
+            return {"dimension": self.dimension}
+
+        @staticmethod
+        def build_from_config(config):
+            return TestEmbedding(config["dimension"])
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "预约.md").write_text("实验室预约规则", encoding="utf-8")
+    monkeypatch.setattr(kb_service, "KB_DIR", kb_dir)
+    monkeypatch.setattr(kb_service, "CHROMA_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(kb_service, "_collection", None)
+    monkeypatch.setattr(kb_service.settings, "EMBEDDING_MODEL_NAME", "test-model-a")
+    monkeypatch.setattr(kb_service, "_embedding_fn", TestEmbedding(2))
+    first = kb_service.get_collection()
+    assert len(first.get(include=["embeddings"])["embeddings"][0]) == 2
+
+    # 同一存储目录换模型并重启，原文没变也必须重算向量。
+    monkeypatch.setattr(kb_service.settings, "EMBEDDING_MODEL_NAME", "test-model-b")
+    monkeypatch.setattr(kb_service, "_collection", None)
+    monkeypatch.setattr(kb_service, "_embedding_fn", TestEmbedding(3))
+    hits = kb_service.search_docs("预约")
+    assert [hit["source"] for hit in hits] == ["预约.md"]
+    assert len(kb_service.get_collection().get(include=["embeddings"])["embeddings"][0]) == 3
+
+    for index in range(5):
+        (kb_dir / f"规则-{index}.md").write_text(f"实验室规则 {index}", encoding="utf-8")
+    monkeypatch.setattr(kb_service, "_collection", None)
+    assert len(kb_service.search_docs("预约", top_k=6)) == 6
+    assert kb_service.search_docs("预约", top_k=0) == []
+
+
+@pytest.mark.parametrize("invalidated_by", ["logout", "expiry"])
+def test_cancel_confirmation_only_works_for_its_session_and_before_expiry(invalidated_by, monkeypatch):
+    date_str = (date.today() + timedelta(days=1)).isoformat()
+    token = login_and_get_token("student", "123456")
+    with SessionLocal() as db:
+        student = db.query(User).filter_by(username="student").one()
+        student_id, token_version = student.id, student.token_version
+        lab_id = db.query(Lab.id).filter_by(status=1).order_by(Lab.id).first()[0]
+
+    _, _, created = asgi_request(
+        "POST", "/api/reservation",
+        {"lab_id": lab_id, "date": date_str, "start_time": "15:00", "end_time": "16:00"},
+        token=token,
+    )
+    assert created["code"] == 200, created
+    reservation_id = created["data"]["id"]
+
+    def cancellation_tool(version):
+        return next(
+            tool for tool in agent_tools.build_tools(student_id, token_version=version)
+            if tool.name == "prepare_cancel_reservation"
+        )
+
+    def cancellation_card(cancel_tool):
+        draft = json.loads(cancel_tool.invoke({"reservation_id": reservation_id}))
+        assert draft["requires_confirmation"] is True
+        return f"/api/ai/actions/{draft['action_id']}/confirm"
+
+    now = 1000.0
+    monkeypatch.setattr(action_confirm_service.settings, "REDIS_URL", "")
+    monkeypatch.setattr(action_confirm_service, "monotonic", lambda: now)
+    try:
+        original_tool = cancellation_tool(token_version)
+        old_card = cancellation_card(original_tool)
+        if invalidated_by == "logout":
+            _, _, logged_out = asgi_request("POST", "/api/auth/logout", token=token)
+            assert logged_out["code"] == 200
+            token = login_and_get_token("student", "123456")
+            stale_draft = json.loads(original_tool.invoke({"reservation_id": reservation_id}))
+            assert stale_draft["ok"] is False
+        else:
+            now += action_confirm_service.ACTION_TTL_SECONDS
+
+        _, _, outdated = asgi_request("POST", old_card, token=token)
+        assert outdated["code"] == 404
+        with SessionLocal() as db:
+            assert db.get(Reservation, reservation_id).status == 0
+            current_version = db.get(User, student_id).token_version
+
+        new_card = cancellation_card(cancellation_tool(current_version))
+        _, _, confirmed = asgi_request("POST", new_card, token=token)
+        assert confirmed["code"] == 200, confirmed
+        assert confirmed["data"]["reservation"]["status"] == 3
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(id=reservation_id).delete()
+            db.commit()

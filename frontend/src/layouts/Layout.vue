@@ -10,9 +10,8 @@
     <!-- 仅在 GitHub Pages 纯前端演示构建（VITE_DEMO_MODE=true）下显示顶部透明说明条与重置按钮 -->
     <div v-if="isDemoMode" class="demo-banner">
       <span>
-        🧪 当前为 <strong>GitHub Pages 在线交互演示版</strong>（数据保存在当前浏览器
-        <code>localStorage</code>，AI 助手由本地规则模拟 SSE 与确认卡片）；完整 MySQL 并发锁与真实大模型部署请见
-        <a
+        <strong>在线演示</strong> · 数据仅保存在本机，助手使用本地规则。
+        <a        <a
           href="https://github.com/2211825733p-debug/smart-lab-booking-agent"
           target="_blank"
           rel="noopener noreferrer"

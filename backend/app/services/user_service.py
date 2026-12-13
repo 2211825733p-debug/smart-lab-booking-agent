@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
+from app.models.reservation import Reservation
 from app.models.user import User
 from app.schemas.user import (
     PasswordUpdateRequest,
@@ -19,6 +20,7 @@ from app.schemas.user import (
     UserProfileUpdateRequest,
     UserResponse,
 )
+from app.services.admin_access import lock_user_for_admin_write
 from app.utils.password import hash_password, verify_password
 
 # 管理员一键重置密码后的默认初始密码
@@ -140,9 +142,7 @@ def update_user(
     current_admin: User,
 ) -> UserResponse:
     """管理员编辑指定用户：含防管理员禁用自己或把自己降权为学生的安全保护。"""
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise BusinessException(message="用户不存在", code=404)
+    user = lock_user_for_admin_write(db, current_admin, user_id)
 
     update_fields = data.model_dump(exclude_unset=True)
 
@@ -171,34 +171,33 @@ def update_user(
 
 
 def delete_user(db: Session, user_id: int, current_admin: User) -> None:
-    """管理员删除指定用户：禁止删除自己，若存在外键关联（如已有预约记录）给出友好提示。"""
+    """锁定用户并保护其预约关联后再删除，禁止管理员删除自己。"""
     if user_id == current_admin.id:
         raise BusinessException(message="不能删除当前登录的管理员账号", code=400)
 
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise BusinessException(message="用户不存在", code=404)
+    user = lock_user_for_admin_write(db, current_admin, user_id)
+
+    blocked_message = "该用户存在关联业务记录无法直接删除，建议将其状态设为「禁用」"
+    # 与预约提交使用相同的用户行锁；锁定读能看到刚提交的预约，包括历史记录。
+    linked = db.query(Reservation.id).filter(Reservation.user_id == user_id).with_for_update().first()
+    if linked:
+        db.rollback()
+        raise BusinessException(message=blocked_message, code=400)
 
     db.delete(user)
     try:
         db.commit()
-    except IntegrityError:
-        # 后续第 18 章加上 reservations 外键后，若该用户已有预约记录不能硬删，提醒改用“禁用”
+    except IntegrityError as exc:
         db.rollback()
-        raise BusinessException(
-            message="该用户存在关联业务记录无法直接删除，建议将其状态设为「禁用」",
-            code=400,
-        )
+        raise BusinessException(message=blocked_message, code=400) from exc
 
 
-def reset_user_password(db: Session, user_id: int) -> str:
+def reset_user_password(db: Session, user_id: int, current_admin: User) -> str:
     """
     管理员一键重置指定用户密码（解决学生忘记密码的问题，无需短信/邮箱服务）。
     返回重置后的明文初始密码（"123456"）供管理员告知学生，数据库里仍存 bcrypt 哈希。
     """
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise BusinessException(message="用户不存在", code=404)
+    user = lock_user_for_admin_write(db, current_admin, user_id)
 
     user.password = hash_password(DEFAULT_RESET_PASSWORD)
     # 管理员重置密码后数据库原子递增 token_version，强制踢下线该用户的全部旧会话

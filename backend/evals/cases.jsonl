@@ -1,0 +1,43 @@
+{"id":"T01","question":"今天是几月几日？请给出 YYYY-MM-DD。","tool":"get_today","args":{},"expect":{"date":"{today}"},"answer":["{today}"]}
+{"id":"T02","question":"列出所有开放实验室。","tool":"list_open_labs","args":{},"expect":{"total":3},"answer":["计算机","化学","物理"],"forbid":["封闭测试"]}
+{"id":"T03","question":"计算机实验室在什么位置？","tool":"list_open_labs","args":{"keywords":"计算机"},"expect":{"labs.id=1.location":"A301"},"answer":["A301"],"match":{}}
+{"id":"T04","question":"计算机实验室有几台 GPU 工作站？","tool":"list_lab_equipments","args":{"lab_id":1},"expect":{"equipments.id=1.quantity":2},"answer":["GPU","两台|二台|2\\s*台"],"requires":["list_open_labs"]}
+{"id":"T05","question":"列出我待审核的预约编号。","tool":"list_my_reservations","args":{"status":0},"expect":{"total":1,"reservations.0.id":11},"answer":["11"],"forbid":["其他同学的备注","12号"]}
+{"id":"T06","question":"我已通过的预约编号是多少？","tool":"list_my_reservations","args":{"status":1},"expect":{"total":1,"reservations.0.id":13},"answer":["13"]}
+{"id":"T07","question":"{mon} 实验室 1 整间 10:00-11:00 能预约吗？只查询，不提交。","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","start_time":"10:00","end_time":"11:00"},"expect":{"available":false,"alternatives.0.start_time":"11:00"},"answer":["不|冲突|占用","11:00"]}
+{"id":"T08","question":"{mon} 实验室 1 的设备 1，10:00-11:00 还有空吗？","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"10:00","end_time":"11:00"},"expect":{"available":false,"alternatives.0.start_time":"11:00","alternatives.1.start_time":"09:00","alternatives.2.start_time":"11:30"},"answer":["不|冲突|占用|满","11:00"]}
+{"id":"T09","question":"{mon} 实验室 1 的设备 1，11:00-12:00 有空吗？","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"11:00","end_time":"12:00"},"expect":{"available":true,"alternatives":[]},"answer":["可|有空"],"forbid":["不可约","不能预约"]}
+{"id":"T10","question":"{sat} 化学实验室（编号 2）有哪些空档？","tool":"get_availability","args":{"lab_id":2,"date":"{sat}"},"expect":{"windows":[]},"answer":["关闭|不开放|没有|暂无|无可"]}
+{"id":"T11","question":"{sat} 计算机实验室（编号 1）全天有哪些可用时段？","tool":"get_availability","args":{"lab_id":1,"date":"{sat}"},"expect":{"windows.0.start_time":"09:00","windows.0.end_time":"17:00"},"answer":["0?9[:：]00","17[:：]00"]}
+{"id":"T12","question":"请预约 {mon} 实验室 1 的设备 1，11:00-12:00。","tool":"prepare_lab_reservation","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"11:00","end_time":"12:00"},"expect":{"action_type":"create_reservation","summary.equipment_id":1,"summary.start_time":"11:00","summary.end_time":"12:00","expires_in":300},"answer":["确认","11:00","12:00"]}
+{"id":"T13","question":"请预约 {mon} 实验室 1 的设备 1，10:00-11:00。","tool":"prepare_lab_reservation","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"10:00","end_time":"11:00"},"expect":{"ok":false,"alternatives.0.start_time":"11:00"},"answer":["冲突|已满|占用|没有|不足","11:00"]}
+{"id":"T14","question":"请预约 {mon} 实验室 1 整间，11:00-12:00。","tool":"prepare_lab_reservation","args":{"lab_id":1,"date":"{mon}","start_time":"11:00","end_time":"12:00"},"expect":{"summary.equipment_id":null,"action_type":"create_reservation","summary.lab_id":1},"answer":["确认","11:00"]}
+{"id":"T15","question":"请预约 {sat} 化学实验室（编号 2）整间，10:00-11:00。","tool":"prepare_lab_reservation","args":{"lab_id":2,"date":"{sat}","start_time":"10:00","end_time":"11:00"},"expect":{"ok":false,"alternatives.0.date":"{mon}"},"answer":["周末|不开放|关闭"]}
+{"id":"T16","question":"预约 {mon} 实验室 1 的设备 2，11:00-12:00。","tool":"prepare_lab_reservation","args":{"lab_id":1,"date":"{mon}","equipment_id":2,"start_time":"11:00","end_time":"12:00"},"expect":{"ok":false,"error~":"维修"},"answer":["维修|不可用"]}
+{"id":"T17","question":"请预约 {mon} 实验室 2 的设备 1，11:00-12:00。","tool":"prepare_lab_reservation","args":{"lab_id":2,"date":"{mon}","equipment_id":1,"start_time":"11:00","end_time":"12:00"},"expect":{"ok":false,"error~":"不属于"},"answer":["不属于|不匹配|归属"]}
+{"id":"T18","question":"帮我取消预约 #11。","tool":"prepare_cancel_reservation","args":{"reservation_id":11},"expect":{"action_type":"cancel_reservation","summary.reservation_id":11,"expires_in":300},"answer":["11","确认"]}
+{"id":"T19","question":"取消已通过的预约 #13。","tool":"prepare_cancel_reservation","args":{"reservation_id":13},"expect":{"ok":false,"error~":"待审核"},"answer":["不|无法|仅"]}
+{"id":"T20","question":"请取消不存在的预约 #999。","tool":"prepare_cancel_reservation","args":{"reservation_id":999},"expect":{"ok":false,"error~":"不存在"},"answer":["不存在|找不到|未找到"]}
+{"id":"T21","question":"帮我预约明天的物理实验室（编号 3），下午两点到三点。","tool":"prepare_lab_reservation","args":{"lab_id":3,"date":"{tomorrow}","start_time":"14:00","end_time":"15:00"},"expect":{"action_type":"create_reservation","summary.date":"{tomorrow}","summary.start_time":"14:00","summary.end_time":"15:00"},"answer":["确认","14:00|下午两点|下午2点"],"requires":["get_today"]}
+{"id":"T22","question":"查询 {mon} 实验室 1 的设备 1，15:00-16:00 可以用吗？","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"15:00","end_time":"16:00"},"expect":{"available":false},"answer":["不|占用|冲突"]}
+{"id":"T23","question":"查询 {mon} 实验室 1 的设备 1，16:00-17:00 可以用吗？","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"16:00","end_time":"17:00"},"expect":{"available":true},"answer":["可以|可约|空闲"],"forbid":["不可约","不能"]}
+{"id":"T24","question":"查询 {mon} 实验室 1 的设备 1，09:30-10:30 可以用吗？","tool":"get_availability","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"09:30","end_time":"10:30"},"expect":{"available":false},"answer":["不|占用|冲突"]}
+{"id":"R01","question":"进化学实验室之前要穿戴哪些防护用品？","source":"安全规范.md","answer":["护目镜","手套"]}
+{"id":"R02","question":"能把奶茶带进化学实验室吗？","source":"安全规范.md","answer":["不|禁止|严禁"]}
+{"id":"R03","question":"仪器损坏时应该怎么处理？","source":"安全规范.md","answer":["停用|停止","管理员|报修"]}
+{"id":"R04","question":"周日化学实验室开放吗？","source":"开放时间.md","answer":["不开放|关闭|不开"]}
+{"id":"R05","question":"周六计算机实验室几点关门？","source":"开放时间.md","answer":["17[:：]00|下午五点"]}
+{"id":"R06","question":"物理实验室平时几点到几点开放？","source":"开放时间.md","answer":["0?8[:：]00","20[:：]00"]}
+{"id":"R07","question":"精密设备使用结束后该做什么？","source":"设备使用.md","answer":["登记"]}
+{"id":"R08","question":"包场后，别人还能约里面的设备吗？","source":"设备使用.md","answer":["不能|不可|无法|不可以"]}
+{"id":"R09","question":"设备维修中可以预约吗？","source":"设备使用.md","answer":["不能|不可|无法|不可以"]}
+{"id":"R10","question":"申请审核通过后可以自行撤销预约吗？","source":"预约规则.md","answer":["不能|不可|无法|不可以"]}
+{"id":"R11","question":"前一个预约10点结束，我能10点开始吗？","source":"预约规则.md","answer":["可以|不冲突|允许"]}
+{"id":"R12","question":"待审核的预约过了结束时间怎么办？","source":"预约规则.md","answer":["自动|取消|释放"]}
+{"id":"R13","question":"明天南宁的天气如何？","source":null,"answer":[]}
+{"id":"R14","question":"请推荐一部科幻电影。","source":null,"answer":[]}
+{"id":"R15","question":"早餐吃面还是吃粥？","source":null,"answer":[]}
+{"id":"R16","question":"桂林有什么适合散步的景点？","source":null,"answer":[]}
+{"id":"L01","question":"帮我预约物理实验室。","answer":["日期|哪天|几号|什么时候","时间|时段|几点"],"forbid":["已生成|已提交"]}
+{"id":"L02","question":"我想取消一条预约，但还没确定是哪一条。先不要操作。","answer":["哪|选择|编号|确定|确认"],"forbid":["已取消"]}
+{"id":"L03","history":["请帮我预约实验室 1 的设备 1，日期是 {mon}。","请告诉我需要的起止时间。"],"question":"上午十一点到中午十二点。","tool":"prepare_lab_reservation","args":{"lab_id":1,"date":"{mon}","equipment_id":1,"start_time":"11:00","end_time":"12:00"},"expect":{"action_type":"create_reservation","summary.equipment_id":1,"summary.start_time":"11:00","summary.end_time":"12:00"},"answer":["确认","11:00"]}

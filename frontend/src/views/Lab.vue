@@ -301,8 +301,8 @@ const handleEdit = (row) => {
     name: row.name,
     location: row.location || '',
     capacity: row.capacity ?? 30,
-    open_time: row.open_time || '08:00',
-    close_time: row.close_time || '21:00',
+    open_time: row.open_time ?? '',
+    close_time: row.close_time ?? '',
     img: row.img || '',
     status: row.status,
     description: row.description || ''

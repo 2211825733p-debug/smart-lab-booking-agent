@@ -2,7 +2,7 @@
 实验室管理 API 路由模块（第 15 & 17 章）
 权限划分：
 - 查询列表 / 详情（GET /api/lab/list、GET /api/lab/{lab_id}）：所有已登录用户（含学生）均可访问
-- 新增 / 编辑 / 删除（POST / PUT / DELETE）：仅管理员（Depends(get_current_admin)）可操作
+- 新增 / 编辑 / 删除（POST / PUT / DELETE）：在写事务内复核管理员权限。
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.common.response import Response
 from app.database import get_db
-from app.dependencies.auth import get_current_admin, get_current_user
+from app.dependencies.auth import get_current_admin_for_write, get_current_user
 from app.models.user import User
 from app.schemas.lab import LabCreateRequest, LabUpdateRequest
 from app.services import lab_service
@@ -48,7 +48,7 @@ def get_lab_detail(
 @router.post("", summary="新增实验室（仅管理员）")
 def create_lab(
     data: LabCreateRequest,
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
     """管理员新增实验室。"""
@@ -60,7 +60,7 @@ def create_lab(
 def update_lab(
     lab_id: int,
     data: LabUpdateRequest,
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
     """管理员编辑实验室信息。"""
@@ -71,7 +71,7 @@ def update_lab(
 @router.delete("/{lab_id}", summary="删除实验室（仅管理员）")
 def delete_lab(
     lab_id: int,
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
     """管理员删除实验室。"""

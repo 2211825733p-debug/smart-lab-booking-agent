@@ -18,7 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.common.response import Response
 from app.database import get_db
-from app.dependencies.auth import get_current_admin, get_current_user
+from app.dependencies.auth import (
+    get_current_admin,
+    get_current_admin_for_role_read,
+    get_current_admin_for_write,
+    get_current_user,
+)
 from app.models.user import User
 from app.schemas.user import (
     PasswordUpdateRequest,
@@ -80,7 +85,7 @@ def get_user_list(
     page: int = Query(default=1, ge=1, description="当前页码（从 1 开始）"),
     page_size: int = Query(default=10, ge=1, le=100, description="每页条数（1~100）"),
     keywords: str | None = Query(default=None, description="搜索关键词（匹配账号或姓名）"),
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_role_read),
     db: Session = Depends(get_db),
 ):
     """管理员分页查询用户列表，支持按账号或姓名模糊搜索。"""
@@ -91,7 +96,7 @@ def get_user_list(
 @router.post("", summary="新增用户（仅管理员）")
 def create_user(
     data: UserCreateRequest,
-    current_admin: User = Depends(get_current_admin),
+    current_admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
     """管理员后台新增用户（可指定角色与初始状态）。"""
@@ -129,7 +134,7 @@ def reset_password(
     db: Session = Depends(get_db),
 ):
     """管理员一键帮忘记密码的用户重置密码为默认初始密码 123456。"""
-    default_pwd = user_service.reset_user_password(db, user_id)
+    default_pwd = user_service.reset_user_password(db, user_id, current_admin)
     return Response.success(
         data={"default_password": default_pwd},
         message=f"密码已重置为：{default_pwd}",

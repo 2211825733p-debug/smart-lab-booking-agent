@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
+from app.services.admin_access import lock_admin_for_write, lock_current_session
 from app.utils.jwt import decode_access_token
 
 # HTTPBearer 会自动从请求头读取 "Authorization: Bearer <token>" 并剥离前缀 "Bearer "
@@ -102,3 +103,27 @@ def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="无权限访问，仅管理员可操作",
         )
     return current_user
+
+
+def get_current_admin_for_write(
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> User:
+    """在路由使用的同一个写事务中重新核对并锁定管理员权限。"""
+    lock_admin_for_write(db, current_admin.id, current_admin.token_version)
+    return current_admin
+
+
+def get_current_user_for_role_read(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """在读取依赖角色的数据前，使用同一读事务复核会话并锁定角色。"""
+    return lock_current_session(db, current_user.id, current_user.token_version)
+
+
+def get_current_admin_for_role_read(
+    current_user: User = Depends(get_current_user_for_role_read),
+) -> User:
+    """按当前锁定的角色判定能否读取管理数据。"""
+    return get_current_admin(current_user)

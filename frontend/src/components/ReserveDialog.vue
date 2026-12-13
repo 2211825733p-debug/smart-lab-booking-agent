@@ -9,7 +9,7 @@
   <el-dialog
     v-model="visible"
     :title="target.equipmentId ? '预约实验室设备' : '预约实验室'"
-    width="480px"
+    width="min(480px, 94vw)"
     destroy-on-close
   >
     <el-form
@@ -29,9 +29,10 @@
       </el-form-item>
 
       <el-form-item v-if="target.openTime || target.closeTime" label="开放时段">
-        <el-tag type="info"
-          >{{ target.openTime || '08:00' }} ~ {{ target.closeTime || '21:00' }}</el-tag
-        >
+        <el-tag v-if="hours" type="info">{{ hours.open }} ~ {{ hours.close }}</el-tag>
+        <span v-else>当天不开放，请更换日期</span>
+        <span v-if="target.labName === '化学实验室'">周末不开放</span>
+        <span v-if="target.labName === '计算机实验室'">周末限 09:00–17:00</span>
       </el-form-item>
 
       <!-- 预约日期：禁用今天之前的日期，value-format 确保输出 YYYY-MM-DD 字符串 -->
@@ -46,13 +47,32 @@
         />
       </el-form-item>
 
+      <el-form-item v-if="form.date" label="可用时段">
+        <div class="slot-panel" aria-live="polite">
+          <span v-if="loadingSlots">查询中…</span>
+          <span v-else-if="!slots">查询失败，请刷新重试</span>
+          <span v-else-if="!slots.windows.length">当天暂无可用时段</span>
+          <template v-else>
+            <span v-for="w in slots.windows" :key="w.start_time" class="slot-window">
+              {{ w.start_time }}–{{ w.end_time }}
+              <template v-if="target.equipmentId">（至少剩 {{ w.min_remaining }} 台）</template>
+            </span>
+          </template>
+          <el-button link type="primary" :disabled="loadingSlots" @click="refreshSlots"
+            >刷新</el-button
+          >
+        </div>
+      </el-form-item>
+
       <!-- 预约开始时间 -->
       <el-form-item label="开始时间" prop="start_time">
         <el-time-select
           v-model="form.start_time"
-          :start="target.openTime || '08:00'"
+          :start="hours?.open || '08:00'"
+          :disabled="!hours"
           step="00:30"
-          :end="target.closeTime || '22:00'"
+          :end="hours?.close || '21:00'"
+          :max-time="hours?.close"
           placeholder="请选择开始时间"
           style="width: 100%"
         />
@@ -63,12 +83,35 @@
         <el-time-select
           v-model="form.end_time"
           :min-time="form.start_time"
-          :start="target.openTime || '08:30'"
+          :start="hours?.open || '08:00'"
+          :disabled="!hours"
           step="00:30"
-          :end="target.closeTime || '22:00'"
+          :end="hours?.close || '21:00'"
           placeholder="请选择结束时间"
           style="width: 100%"
         />
+      </el-form-item>
+
+      <el-form-item v-if="slots?.available === false" label="可改约">
+        <div class="slot-panel" aria-live="polite">
+          <span v-if="!slots.alternatives.length">未来七天没有同等时长的空档</span>
+          <template v-else>
+            <span>当前时段不可约，点击可填入同等时长的空档</span>
+            <el-button
+              v-for="slot in slots.alternatives"
+              :key="slot.date + slot.start_time"
+              size="small"
+              plain
+              type="primary"
+              :disabled="submitting"
+              @click="selectSlot(slot)"
+            >
+              {{ slot.date === form.date ? '当天' : slot.date }} {{ slot.start_time }}–{{
+                slot.end_time
+              }}
+            </el-button>
+          </template>
+        </div>
       </el-form-item>
 
       <el-form-item label="备注/用途" prop="remark">
@@ -83,7 +126,12 @@
 
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="handleSubmit">
+      <el-button
+        type="primary"
+        :loading="submitting"
+        :disabled="loadingSlots || slots?.available === false"
+        @click="handleSubmit"
+      >
         {{ submitting ? '提交中...' : '提交预约' }}
       </el-button>
     </template>
@@ -91,9 +139,10 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { bookingHours } from '@/utils/bookingHours'
 import { ElMessage } from 'element-plus'
-import { createReservationApi } from '@/api/reservation'
+import { createReservationApi, getAvailabilityApi } from '@/api/reservation'
 
 // 定义向父组件发送的事件（预约成功后通知父页面）
 const emit = defineEmits(['success'])
@@ -120,7 +169,63 @@ const form = reactive({
   remark: ''
 })
 
-/** 校验结束时间必须晚于开始时间 */
+function hoursFor(weekday) {
+  return bookingHours(target.labName, target.openTime, target.closeTime, weekday)
+}
+const hours = computed(() => (form.date ? hoursFor(new Date(form.date).getUTCDay()) : null))
+watch(
+  () => form.date,
+  () => {
+    form.start_time = ''
+    form.end_time = ''
+  },
+  { flush: 'sync' }
+)
+
+const slots = ref(null)
+const loadingSlots = ref(false)
+let requestId = 0
+async function refreshSlots() {
+  const id = ++requestId
+  slots.value = null
+  loadingSlots.value = false
+  if (!visible.value || !form.date) return
+  const params = { lab_id: target.labId, date: form.date }
+  if (target.equipmentId) params.equipment_id = target.equipmentId
+  if (form.start_time && form.end_time && form.start_time < form.end_time) {
+    params.start_time = form.start_time
+    params.end_time = form.end_time
+  }
+  loadingSlots.value = true
+  try {
+    const response = await getAvailabilityApi(params)
+    if (id === requestId) slots.value = response.data
+  } catch {
+    // 拦截器已提示错误，保留刷新入口。最终提交始终会重新校验。
+  } finally {
+    if (id === requestId) loadingSlots.value = false
+  }
+}
+watch(
+  () => [
+    visible.value,
+    target.labId,
+    target.equipmentId,
+    form.date,
+    form.start_time,
+    form.end_time
+  ],
+  refreshSlots
+)
+
+function selectSlot(slot) {
+  form.date = slot.date
+  form.start_time = slot.start_time
+  form.end_time = slot.end_time
+  formRef.value?.clearValidate()
+}
+
+/** 校验结束时间/** 校验结束时间必须晚于开始时间 */
 const validateEndTime = (rule, value, callback) => {
   if (!value) {
     callback(new Error('请选择结束时间'))
@@ -141,7 +246,7 @@ const rules = {
 const disablePastDate = (time) => {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
-  return time.getTime() < today.getTime()
+  return time.getTime() < today.getTime() || !hoursFor(time.getDay())
 }
 
 /**
@@ -160,6 +265,7 @@ const open = (options) => {
 
   // 默认日期填今天，方便用户快速选择
   const now = new Date()
+  for (let i = 0; i < 7 && !hoursFor(now.getDay()); i++) now.setDate(now.getDate() + 1)
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
@@ -177,6 +283,10 @@ const open = (options) => {
 const handleSubmit = async () => {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
+  if (!hours.value || form.start_time < hours.value.open || form.end_time > hours.value.close) {
+    ElMessage.warning('请选择开放时段内的时间')
+    return
+  }
 
   submitting.value = true
   try {
@@ -192,7 +302,7 @@ const handleSubmit = async () => {
     visible.value = false
     emit('success', res.data)
   } catch {
-    // 时段冲突、不在开放时间等业务报错已由 request.js 拦截器统一弹红字提示
+    await refreshSlots()
   } finally {
     submitting.value = false
   }
@@ -201,3 +311,21 @@ const handleSubmit = async () => {
 // 显式暴露 open 方法给父组件使用
 defineExpose({ open })
 </script>
+
+<style scoped>
+.slot-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  line-height: 1.6;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.slot-window {
+  font-variant-numeric: tabular-nums;
+}
+.slot-panel .el-button {
+  margin: 0;
+}
+</style>

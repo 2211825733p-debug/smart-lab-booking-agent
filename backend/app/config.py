@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     # 运行环境：dev（本地开发）/ prod（生产环境，缺强密钥或用默认口令将拒绝启动！）
     APP_ENV: str = "dev"
+    # 空值仅适合本地单进程开发，Compose 默认使用 Redis。
+    REDIS_URL: str = ""
 
     # MySQL 数据库连接地址（PyMySQL 驱动）
     DATABASE_URL: str = "mysql+pymysql://root:123456@127.0.0.1:3306/lab_agent"

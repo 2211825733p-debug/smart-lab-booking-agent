@@ -8,9 +8,12 @@
 5. IDOR 越权取消防御(403) + 管理员审核状态机 + 过期扫描
 """
 
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time, timedelta
 import threading
+from uuid import uuid4
 
+import pytest
 from sqlalchemy import event
 
 from app.common.exceptions import BusinessException
@@ -19,16 +22,226 @@ from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.models.user import User
-from app.schemas.equipment import EquipmentUpdateRequest
+from app.schemas.equipment import EquipmentCreateRequest, EquipmentUpdateRequest
 from app.schemas.lab import LabUpdateRequest
 from app.schemas.reservation import ReservationCreateRequest
 from app.services import equipment_service, lab_service, reservation_service
 from tests.conftest import asgi_request, login_and_get_token
 
 
+@pytest.mark.parametrize("operation", ["create", "rename"])
+def test_equipment_duplicate_check_reads_after_old_snapshot(operation):
+    """鉴权已建立事务快照时，查重仍须看到其他请求刚提交的设备。"""
+    name = f"查重设备-{uuid4().hex}"
+    previous_name = f"待改名-{uuid4().hex}"
+    with SessionLocal() as db:
+        lab_id = db.query(Lab.id).order_by(Lab.id).first()[0]
+
+    try:
+        with SessionLocal() as stale, SessionLocal() as writer:
+            target = None
+            if operation == "rename":
+                target = equipment_service.create_equipment(
+                    writer, EquipmentCreateRequest(lab_id=lab_id, name=previous_name)
+                )
+            stale.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            assert stale.query(Equipment.id).filter_by(lab_id=lab_id, name=name).first() is None
+            equipment_service.create_equipment(
+                writer, EquipmentCreateRequest(lab_id=lab_id, name=name)
+            )
+
+            with pytest.raises(BusinessException, match="已存在同名设备"):
+                if target is None:
+                    equipment_service.create_equipment(
+                        stale, EquipmentCreateRequest(lab_id=lab_id, name=name)
+                    )
+                else:
+                    equipment_service.update_equipment(
+                        stale, target.id, EquipmentUpdateRequest(name=name)
+                    )
+    finally:
+        with SessionLocal() as db:
+            db.query(Equipment).filter(
+                Equipment.lab_id == lab_id, Equipment.name.in_([name, previous_name])
+            ).delete(synchronize_session=False)
+            db.commit()
+
+
+def test_lab_update_validates_hours_after_clearing_a_bound():
+    admin_token = login_and_get_token("admin", "admin123")
+    _, _, created = asgi_request(
+        "POST",
+        "/api/lab",
+        {"name": f"开放时间测试-{uuid4().hex}", "open_time": "08:00", "close_time": "21:00"},
+        token=admin_token,
+    )
+    assert created["code"] == 200
+    lab_url = f"/api/lab/{created['data']['id']}"
+
+    try:
+        _, _, updated = asgi_request(
+            "PUT", lab_url, {"open_time": "22:00", "close_time": None}, token=admin_token
+        )
+        assert updated["code"] == 200
+        assert updated["data"]["open_time"] == "22:00"
+        assert updated["data"]["close_time"] is None
+
+        _, _, invalid = asgi_request(
+            "PUT", lab_url, {"close_time": "21:00"}, token=admin_token
+        )
+        assert invalid["code"] == 400
+    finally:
+        asgi_request("DELETE", lab_url, token=admin_token)
+
+
+def test_first_bookings_in_different_labs_survive_concurrent_empty_slot_checks():
+    """不同实验室无冲突时，两条预约都应能落库，即使 InnoDB 让其中一条事务重试。"""
+    tokens = [login_and_get_token("student", "123456"), login_and_get_token("admin", "admin123")]
+    day = (date.today() + timedelta(days=1)).isoformat()
+    with SessionLocal() as db:
+        labs = [Lab(name=f"并发测试-{uuid4().hex}") for _ in range(2)]
+        db.add_all(labs)
+        db.flush()
+        lab_ids = [lab.id for lab in labs]
+        db.commit()
+
+    insert_barrier = threading.Barrier(2, timeout=10)
+    seen = threading.local()
+
+    def align_first_inserts(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO reservations ") and not getattr(seen, "inserted", False):
+            seen.inserted = True
+            insert_barrier.wait()
+
+    def book(lab_id, token):
+        _, _, body = asgi_request(
+            "POST", "/api/reservation",
+            {"lab_id": lab_id, "date": day, "start_time": "09:00", "end_time": "10:00"},
+            token=token,
+        )
+        return body
+
+    event.listen(engine, "before_cursor_execute", align_first_inserts)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(book, lab_id, token) for lab_id, token in zip(lab_ids, tokens)]
+            replies = [request.result(timeout=15) for request in requests]
+        assert [reply["code"] for reply in replies] == [200, 200], replies
+        with SessionLocal() as db:
+            counts = db.query(Reservation).filter(Reservation.lab_id.in_(lab_ids)).all()
+            assert sorted(item.lab_id for item in counts) == sorted(lab_ids)
+    finally:
+        event.remove(engine, "before_cursor_execute", align_first_inserts)
+        with SessionLocal() as db:
+            db.query(Reservation).filter(Reservation.lab_id.in_(lab_ids)).delete()
+            db.query(Lab).filter(Lab.id.in_(lab_ids)).delete()
+            db.commit()
+
+
+@pytest.mark.parametrize("audit_status", [1, 2])
+def test_approve_or_reject_vs_cancel_and_rebook(audit_status):
+    """真实 API 三方并发，同一预约只能有一个最终状态，同一时段最多一笔有效预约。"""
+    student_token = login_and_get_token("student", "123456")
+    admin_token = login_and_get_token("admin", "admin123")
+    day = (date.today() + timedelta(days=1)).isoformat()
+    with SessionLocal() as db:
+        lab = Lab(name=f"审核取消测试-{uuid4().hex}")
+        db.add(lab)
+        db.flush()
+        lab_id = lab.id
+        db.commit()
+
+    payload = {"lab_id": lab_id, "date": day, "start_time": "11:00", "end_time": "12:00"}
+    barrier = threading.Barrier(3, timeout=10)
+
+    def race(method, path, data, token):
+        barrier.wait()
+        return asgi_request(method, path, data, token=token)[2]
+
+    try:
+        _, _, booked = asgi_request("POST", "/api/reservation", payload, token=student_token)
+        assert booked["code"] == 200, booked
+        reservation_id = booked["data"]["id"]
+        path = f"/api/reservation/{reservation_id}"
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            audit = pool.submit(race, "PUT", f"{path}/audit", {"status": audit_status}, admin_token)
+            cancel = pool.submit(race, "PUT", f"{path}/cancel", None, student_token)
+            rebook = pool.submit(race, "POST", "/api/reservation", payload, admin_token)
+            audited, canceled, replacement = [request.result(timeout=15) for request in (audit, cancel, rebook)]
+
+        assert sorted([audited["code"], canceled["code"]]) == [200, 400]
+        winning_status = audit_status if audited["code"] == 200 else 3
+        assert replacement["code"] in (200, 400)
+        if winning_status == 1:
+            assert replacement["code"] == 400
+        elif replacement["code"] == 400:
+            _, _, replacement = asgi_request("POST", "/api/reservation", payload, token=admin_token)
+            assert replacement["code"] == 200
+
+        with SessionLocal() as db:
+            assert db.get(Reservation, reservation_id).status == winning_status
+            active = db.query(Reservation).filter(
+                Reservation.lab_id == lab_id, Reservation.status.in_([0, 1])
+            ).all()
+            expected_id = reservation_id if winning_status == 1 else replacement["data"]["id"]
+            assert [item.id for item in active] == [expected_id]
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(lab_id=lab_id).delete()
+            db.query(Lab).filter_by(id=lab_id).delete()
+            db.commit()
+
+
+@pytest.mark.parametrize("first_action", ["cancel", "audit"])
+def test_locking_status_check_refreshes_a_preloaded_reservation(first_action):
+    """即使会话已读过待审核状态，也不能覆盖另一事务提交的终态。"""
+    student_token = login_and_get_token("student", "123456")
+    admin_token = login_and_get_token("admin", "admin123")
+    with SessionLocal() as db:
+        lab_id = db.query(Lab.id).filter_by(status=1).order_by(Lab.id).first()[0]
+
+    _, _, booked = asgi_request(
+        "POST", "/api/reservation",
+        {"lab_id": lab_id, "date": (date.today() + timedelta(days=1)).isoformat(),
+         "start_time": "15:00", "end_time": "16:00"},
+        token=student_token,
+    )
+    assert booked["code"] == 200, booked
+    reservation_id = booked["data"]["id"]
+    path = f"/api/reservation/{reservation_id}"
+
+    try:
+        with SessionLocal() as db:
+            cached = db.get(Reservation, reservation_id)
+            assert cached.status == 0
+            if first_action == "cancel":
+                _, _, first = asgi_request("PUT", f"{path}/cancel", token=student_token)
+                assert first["code"] == 200
+                with pytest.raises(BusinessException, match="已取消"):
+                    reservation_service.audit_reservation(db, reservation_id, 1)
+            else:
+                _, _, first = asgi_request("PUT", f"{path}/audit", {"status": 1}, token=admin_token)
+                assert first["code"] == 200
+                student = db.query(User).filter_by(username="student").one()
+                with pytest.raises(BusinessException, match="已通过"):
+                    reservation_service.cancel_reservation(db, student, reservation_id)
+
+        with SessionLocal() as db:
+            assert db.get(Reservation, reservation_id).status == first["data"]["status"]
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(id=reservation_id).delete()
+            db.commit()
+
+
 def test_reservation_intervals_cross_conflict_concurrency_and_locks():
     """综合验证半开区间、交叉互斥、5 线程并发防超卖与设备活跃预约保护。"""
-    tomorrow = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+    # 第二间种子实验室周末关闭，抢约测试使用下一个工作日。
+    target = date.today() + timedelta(days=1)
+    while target.weekday() >= 5:
+        target += timedelta(days=1)
+    tomorrow = target.isoformat()
     created_ids: list[int] = []
 
     db_init = SessionLocal()
@@ -405,3 +618,152 @@ def test_lab_update_guard_idor_audit_and_expired_scan():
                 db_clean.commit()
             finally:
                 db_clean.close()
+
+
+@pytest.fixture
+def expiry_race_case(monkeypatch):
+    cutoff = datetime.combine(date.today(), time(10, 0))
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls):
+            return cutoff
+
+    monkeypatch.setattr(reservation_service, "datetime", FixedClock)
+    student_token = login_and_get_token("student", "123456")
+    admin_token = login_and_get_token("admin", "admin123")
+    day = cutoff.date().isoformat()
+    with SessionLocal() as db:
+        student_id = db.query(User.id).filter_by(username="student").scalar()
+        lab = Lab(name=f"过期并发测试-{uuid4().hex}", open_time="08:00", close_time="21:00")
+        db.add(lab)
+        db.flush()
+        lab_id = lab.id
+        future, expired, approved = [
+            Reservation(
+                user_id=student_id, lab_id=lab_id, date=day,
+                start_time=start, end_time=end, status=status,
+            )
+            for start, end, status in [("11:00", "12:00", 0), ("09:00", "10:00", 0), ("08:00", "09:00", 1)]
+        ]
+        db.add_all([future, expired, approved])
+        db.flush()
+        ids = (future.id, expired.id, approved.id)
+        db.commit()
+
+    try:
+        yield lab_id, day, ids, student_token, admin_token
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(lab_id=lab_id).delete()
+            db.query(Lab).filter_by(id=lab_id).delete()
+            db.commit()
+
+
+def test_expiry_scan_does_not_wait_for_a_locked_future_booking(expiry_race_case):
+    _, _, (future_id, expired_id, approved_id), _, _ = expiry_race_case
+    with ThreadPoolExecutor(max_workers=1) as pool, SessionLocal() as reviewer:
+        reviewer.query(Reservation).filter_by(id=future_id).with_for_update().one()
+        scan = pool.submit(reservation_service.expire_pending_reservations)
+        try:
+            assert scan.result(timeout=3) == 1
+        finally:
+            reviewer.rollback()
+
+    with SessionLocal() as db:
+        assert db.get(Reservation, future_id).status == 0
+        assert db.get(Reservation, expired_id).status == 3
+        assert db.get(Reservation, approved_id).status == 1
+
+
+def test_expiry_scan_processes_all_batches_and_can_safely_rerun(expiry_race_case, monkeypatch):
+    lab_id, day, (future_id, expired_id, approved_id), _, _ = expiry_race_case
+    monkeypatch.setattr(reservation_service, "EXPIRY_BATCH_SIZE", 1)
+    with SessionLocal() as db:
+        extra = Reservation(
+            user_id=db.get(Reservation, expired_id).user_id,
+            lab_id=lab_id,
+            date=(date.fromisoformat(day) - timedelta(days=1)).isoformat(),
+            start_time="09:00", end_time="10:00", status=0,
+        )
+        db.add(extra)
+        db.flush()
+        extra_id = extra.id
+        db.commit()
+
+    assert reservation_service.expire_pending_reservations() == 2
+    assert reservation_service.expire_pending_reservations() == 0
+    with SessionLocal() as db:
+        assert [db.get(Reservation, i).status for i in (future_id, expired_id, approved_id, extra_id)] == [0, 3, 1, 3]
+
+
+@pytest.mark.parametrize("manual_action", ["reject", "cancel"])
+def test_expiry_respects_a_manual_decision_committed_before_its_update(expiry_race_case, manual_action):
+    _, _, (_, expired_id, _), student_token, admin_token = expiry_race_case
+    scanner_ready = threading.Event()
+    allow_update = threading.Event()
+    scanner_thread = threading.local()
+
+    def pause_scanner(conn, cursor, statement, parameters, context, executemany):
+        if getattr(scanner_thread, "active", False) and statement.startswith("UPDATE reservations "):
+            scanner_ready.set()
+            assert allow_update.wait(timeout=10)
+
+    def scan_expired():
+        scanner_thread.active = True
+        return reservation_service.expire_pending_reservations()
+
+    event.listen(engine, "before_cursor_execute", pause_scanner)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            scan = pool.submit(scan_expired)
+            try:
+                assert scanner_ready.wait(timeout=10)
+                path = f"/api/reservation/{expired_id}"
+                if manual_action == "reject":
+                    _, _, result = asgi_request("PUT", f"{path}/audit", {"status": 2}, token=admin_token)
+                    expected_status = 2
+                else:
+                    _, _, result = asgi_request("PUT", f"{path}/cancel", token=student_token)
+                    expected_status = 3
+                assert result["code"] == 200
+            finally:
+                allow_update.set()
+            assert scan.result(timeout=10) == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", pause_scanner)
+
+    with SessionLocal() as db:
+        assert db.get(Reservation, expired_id).status == expected_status
+
+
+def test_expiry_boundary_vs_concurrent_approval_and_cancel(expiry_race_case):
+    lab_id, day, (_, expired_id, approved_id), student_token, admin_token = expiry_race_case
+    path = f"/api/reservation/{expired_id}"
+    barrier = threading.Barrier(3, timeout=10)
+
+    def race(operation, *args, **kwargs):
+        barrier.wait()
+        return operation(*args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        scan = pool.submit(race, reservation_service.expire_pending_reservations)
+        approval = pool.submit(
+            race, asgi_request, "PUT", f"{path}/audit", {"status": 1}, token=admin_token
+        )
+        cancel = pool.submit(race, asgi_request, "PUT", f"{path}/cancel", token=student_token)
+        assert approval.result(timeout=10)[2]["code"] == 400
+        cancel_code = cancel.result(timeout=10)[2]["code"]
+        assert cancel_code in (200, 400)
+        assert scan.result(timeout=10) + int(cancel_code == 200) == 1
+
+    with SessionLocal() as db:
+        assert db.get(Reservation, expired_id).status == 3
+        assert db.get(Reservation, approved_id).status == 1
+
+    _, _, new_booking = asgi_request(
+        "POST", "/api/reservation",
+        {"lab_id": lab_id, "date": day, "start_time": "10:00", "end_time": "11:00"},
+        token=student_token,
+    )
+    assert new_booking["code"] == 200, new_booking
