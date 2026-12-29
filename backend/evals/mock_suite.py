@@ -538,16 +538,24 @@ async def run_mock_suite(dates: dict, factory, snapshot_fn) -> list[dict]:
 
         await record("M13", "工具调用异常优雅恢复", "resilience", m13)
 
-        # M14: 知识库问答（引用真实资料）
+        # M14: 模拟检索命中，保留真实工具的正文格式化与来源传递，不加载向量模型。
         async def m14():
+            query = "化学实验室能带零食吗？"
+            hit = {"source": "安全规范.md", "score": 0.72, "content": "严禁将零食带入化学实验室。"}
+
             def script(step, msgs):
                 if step == 0:
-                    return _ai(calls=[{"id": "1", "name": "search_lab_docs", "args": {"query": "化学实验室能带零食吗"}}])
+                    return _ai(calls=[{"id": "1", "name": "search_lab_docs", "args": {"query": query}}])
+                result = msgs[-1]
+                if not isinstance(result, ToolMessage) or result.artifact != [hit["source"]]:
+                    return _ai("无法核实资料来源。")
                 return _ai("根据《安全规范》，严禁将零食带入化学实验室。")
 
-            with patch("app.services.kb_service.search", return_value="【资料来源：安全规范.md（相关度 0.72）】\n严禁将零食带入化学实验室。"):
-                calls, ans = await _run_graph_case(factory, script, [HumanMessage(content="化学实验室能带零食吗？")])
-            tool_ok = calls[0][0] == "search_lab_docs" and "安全规范.md" in calls[0][2]
+            with patch("app.services.kb_service.search_docs", return_value=[hit]) as lookup:
+                calls, ans = await _run_graph_case(factory, script, [HumanMessage(content=query)])
+                lookup.assert_called_once_with(query=query)
+            tool_ok = (len(calls) == 1 and calls[0][0] == "search_lab_docs"
+                       and hit["source"] in calls[0][2] and hit["content"] in calls[0][2])
             return {
                 "tools": [c[0] for c in calls],
                 "calls": calls,
