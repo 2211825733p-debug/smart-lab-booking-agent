@@ -306,7 +306,12 @@ def test_workflows_trust_boundary_and_pages_same_dist_guard():
     assert "--expected-verified-sha" in pub_run
     assert "candidate/scripts/verify_release_gate.py" not in pub_run
     assert pub_run.index("verify_release_gate.py") < pub_run.index("gh release create")
-    assert '--target "$EXPECTED_VERIFIED_SHA"' in pub_run
+    # 两次 checkout 均在子目录中，发布命令不能依赖工作区根目录存在 .git。
+    assert p_steps[-1]["env"]["GITHUB_REPOSITORY"] == "${{ github.repository }}"
+    publish_cmd = pub_run.split("gh release create", 1)[1].replace("\\\n", " ").splitlines()[0]
+    assert '--repo "$GITHUB_REPOSITORY"' in publish_cmd
+    assert '--target "$EXPECTED_VERIFIED_SHA"' in publish_cmd
+    assert '--notes-file "candidate/docs/releases/${RELEASE_TAG}.md"' in publish_cmd
 
     # pages.yml 仍保留同一份 dist 通过 E2E 后才部署的约束
     pages_yml = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8"))
