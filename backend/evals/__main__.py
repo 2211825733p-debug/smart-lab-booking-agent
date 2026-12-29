@@ -242,6 +242,8 @@ def main():
         parser.error("--budget-yuan 仅用于 live")
     if args.budget_file is not None and args.mode != "live":
         parser.error("--budget-file 仅用于 live")
+    if args.mode == "live" and args.budget_yuan is None:
+        parser.error("live 需要显式指定 --budget-yuan，请按授权预算设置")
     if args.prompt_checks:
         if args.mode != "live":
             parser.error("--prompt-checks 仅用于 live")

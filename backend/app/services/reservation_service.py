@@ -83,7 +83,7 @@ class BookingConflict(BusinessException):
 
 
 def _load_existing_idempotent_booking(
-    db: Session, action_id: str, user_id: int, token_version: int
+    db: Session, action_id: str, user_id: int, token_version: int, data: ReservationCreateRequest
 ) -> ReservationResponse | None:
     """按幂等操作键回查当前用户会话已提交的预约记录（防止连点/超时重发重复建单）。"""
     receipt = (
@@ -91,13 +91,14 @@ def _load_existing_idempotent_booking(
         .filter_by(
             action_key=receipt_key(action_id),
             user_id=user_id,
-            token_version=token_version,
             cancelled=False,
         )
         .first()
     )
     if not receipt:
         return None
+    if receipt.token_version != token_version:
+        raise BusinessException(message="该预约键属于旧会话，请核对已有预约后重新提交", code=409)
     item = (
         db.query(Reservation)
         .options(
@@ -105,10 +106,21 @@ def _load_existing_idempotent_booking(
             joinedload(Reservation.lab),
             joinedload(Reservation.equipment),
         )
-        .filter(Reservation.id == receipt.reservation_id)
+        .filter(Reservation.id == receipt.reservation_id, Reservation.user_id == user_id)
         .first()
     )
-    return _to_response(item) if item else None
+    if item is None:
+        raise BusinessException(message="无法核实原预约，请刷新预约列表", code=409)
+    if (
+        item.lab_id != data.lab_id
+        or item.equipment_id != data.equipment_id
+        or item.date != data.date
+        or item.start_time != data.start_time
+        or item.end_time != data.end_time
+        or (item.remark or "").strip() != (data.remark or "").strip()
+    ):
+        raise BusinessException(message="同一预约键不能用于不同的预约内容，请核对后重新提交", code=409)
+    return _to_response(item)
 
 
 def create_reservation(
@@ -121,10 +133,15 @@ def create_reservation(
 ) -> ReservationResponse:
     """创建预约；支持死锁自动重试、AI 二次确认回执与手动表单幂等防重。"""
     user_id, token_version = current_user.id, current_user.token_version
-    if return_existing_on_duplicate and action_id is not None:
-        existing = _load_existing_idempotent_booking(db, action_id, user_id, token_version)
-        if existing is not None:
-            return existing
+
+    def replay() -> ReservationResponse | None:
+        if not return_existing_on_duplicate or action_id is None:
+            return None
+        return _load_existing_idempotent_booking(db, action_id, user_id, token_version, data)
+
+    existing = replay()
+    if existing is not None:
+        return existing
 
     for attempt in range(1, MAX_BOOKING_ATTEMPTS + 1):
         try:
@@ -134,15 +151,17 @@ def create_reservation(
             break
         except IntegrityError:
             db.rollback()
-            if return_existing_on_duplicate and action_id is not None:
-                # 并发携带同一幂等键撞上唯一键时，回查首个成功事务创建的预约直接返回
-                existing = _load_existing_idempotent_booking(db, action_id, user_id, token_version)
-                if existing is not None:
-                    return existing
+            existing = replay()
+            if existing is not None:
+                return existing
             raise
         except BookingConflict as exc:
             # 先释放资源行锁，再重新读取最新可用时段与跨实验室推荐。
             db.rollback()
+            # 同一请求可能在等待行锁期间已占完最后一个名额，先核对其回执。
+            existing = replay()
+            if existing is not None:
+                return existing
             query = AvailabilityQuery(**data.model_dump(exclude={"remark"}))
             options = availability.search(db, query)
             if not options["available"]:

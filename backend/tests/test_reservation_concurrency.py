@@ -769,15 +769,16 @@ def test_expiry_boundary_vs_concurrent_approval_and_cancel(expiry_race_case):
     assert new_booking["code"] == 200, new_booking
 
 
-def test_idempotency_key_deduplicates_five_concurrent_submits():
-    """同一用户携带相同 Idempotency-Key 并发提交 5 次（即使设备有 4 台），严格只落库 1 条。"""
+@pytest.mark.parametrize("quantity", [1, 4])
+def test_idempotency_key_deduplicates_five_concurrent_submits(quantity):
+    """5 次同键并发提交，最后一台设备与仍有余量时都必须返回同一笔预约。"""
     token = login_and_get_token("student", "123456")
     day = (date.today() + timedelta(days=2)).isoformat()
     with SessionLocal() as db:
         lab = Lab(name=f"幂等测试-{uuid4().hex}", open_time="08:00", close_time="21:00")
         db.add(lab)
         db.flush()
-        eq = Equipment(lab_id=lab.id, name="幂等GPU", quantity=4, status=1)
+        eq = Equipment(lab_id=lab.id, name="幂等GPU", quantity=quantity, status=1)
         db.add(eq)
         db.flush()
         lab_id, eq_id = lab.id, eq.id

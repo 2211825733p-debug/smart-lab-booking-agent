@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from decimal import Decimal
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -29,7 +31,7 @@ class EvalBudgetExceeded(RuntimeError):
 
 def micro_cost(input_tokens: int, output_tokens: int, input_yuan_per_m: float, output_yuan_per_m: float) -> int:
     """按每百万 Token 单价计算整数微元费用（向上取整，保守不低估）。"""
-    if input_yuan_per_m <= 0 or output_yuan_per_m <= 0:
+    if not all(math.isfinite(rate) and rate > 0 for rate in (input_yuan_per_m, output_yuan_per_m)):
         raise EvalBudgetExceeded("模型计价单价缺失或非正数，无法可靠控费，已停止调用")
     raw = input_tokens * float(input_yuan_per_m) + output_tokens * float(output_yuan_per_m)
     return int(raw) if raw == int(raw) else int(raw) + 1
@@ -67,13 +69,15 @@ class PersistentEvalBudget:
         input_yuan_per_m: float,
         output_yuan_per_m: float,
     ):
-        if budget_yuan <= 0:
+        if not math.isfinite(budget_yuan) or budget_yuan <= 0:
             raise EvalBudgetExceeded("评测总预算上限必须大于 0 元")
-        if input_yuan_per_m <= 0 or output_yuan_per_m <= 0:
+        if not all(math.isfinite(rate) and rate > 0 for rate in (input_yuan_per_m, output_yuan_per_m)):
             raise EvalBudgetExceeded("输入/输出计价单价必须大于 0 元/百万 Token")
         self.ledger_path = Path(ledger_path)
         self.lock_path = self.ledger_path.with_suffix(self.ledger_path.suffix + ".lock")
-        self.cap_micro = int(round(budget_yuan * MICRO_YUAN_PER_YUAN))
+        self.cap_micro = int(Decimal(str(budget_yuan)) * MICRO_YUAN_PER_YUAN)
+        if self.cap_micro < 1:
+            raise EvalBudgetExceeded("评测总预算不足 1 微元")
         self.input_yuan_per_m = float(input_yuan_per_m)
         self.output_yuan_per_m = float(output_yuan_per_m)
 
@@ -133,6 +137,10 @@ class PersistentEvalBudget:
         # 不允许后续进程通过传更大的 --budget-yuan 突破历史账本已记录的更严格上限
         if "cap_micro" in data:
             self.cap_micro = min(self.cap_micro, int(data["cap_micro"]))
+        # 持锁期间立即保存收紧的上限，即使本次预留被拒绝也不能在重启后回退。
+        if data.get("cap_micro") != self.cap_micro:
+            data["cap_micro"] = self.cap_micro
+            self._save(data)
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -148,6 +156,8 @@ class PersistentEvalBudget:
             data = self._load()
             used = int(data["charged_micro"]) + int(data["held_micro"])
             if used + amount_micro > self.cap_micro:
+                if not self.ledger_path.exists():
+                    self._save(data)
                 remain = max(0, self.cap_micro - used) / MICRO_YUAN_PER_YUAN
                 need = amount_micro / MICRO_YUAN_PER_YUAN
                 raise EvalBudgetExceeded(

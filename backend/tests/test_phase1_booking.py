@@ -52,6 +52,51 @@ def book(c, **fields):
     return reservation_service.create_reservation(c.db, c.student, ReservationCreateRequest(**(payload | fields)))
 
 
+def manual_booking(c, **changes):
+    fields = dict(lab_id=c.cs, date=c.mon, start_time="09:00", end_time="10:00", remark="实验")
+    return reservation_service.create_reservation(
+        c.db, c.student, ReservationCreateRequest(**(fields | changes)),
+        action_id=f"manual:{c.student.id}:retry", return_existing_on_duplicate=True,
+    )
+
+
+def test_manual_retry_requires_same_payload(case):
+    first = manual_booking(case)
+    assert manual_booking(case, remark=" 实验 ").id == first.id
+    for change in (
+        dict(lab_id=case.chem), dict(equipment_id=case.gpu), dict(date=case.sat),
+        dict(start_time="08:30"), dict(end_time="10:30"), dict(remark="其他用途"),
+    ):
+        with pytest.raises(BusinessException) as exc:
+            manual_booking(case, **change)
+        assert exc.value.code == 409
+    assert case.db.query(Reservation).count() == 1
+
+
+def test_manual_retry_after_capacity_race(case, monkeypatch):
+    first = manual_booking(case)
+    lookup = reservation_service._load_existing_idempotent_booking
+
+    def miss_first_read(*args, **kwargs):
+        # 模拟另一请求在首次回查之后、当前请求取得实验室锁之前提交。
+        monkeypatch.setattr(reservation_service, "_load_existing_idempotent_booking", lookup)
+        return None
+
+    monkeypatch.setattr(reservation_service, "_load_existing_idempotent_booking", miss_first_read)
+    assert manual_booking(case).id == first.id
+    assert case.db.query(Reservation).count() == 1
+
+
+def test_manual_retry_cannot_reuse_previous_session_receipt(case):
+    manual_booking(case, equipment_id=case.gpu)
+    case.student.token_version += 1
+    case.db.commit()
+    with pytest.raises(BusinessException) as exc:
+        manual_booking(case, equipment_id=case.gpu)
+    assert exc.value.code == 409
+    assert case.db.query(Reservation).count() == 1
+
+
 def test_cancel_receipt_and_transaction_rollback(case, monkeypatch):
     from app.models.ai_receipt import AIReceipt, receipt_key
     c = case

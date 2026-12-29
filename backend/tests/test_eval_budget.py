@@ -43,6 +43,50 @@ def test_cross_process_cumulative_budget_survives_restart(tmp_path: Path):
         b3.reserve(9000, label="special-P01")
 
 
+@pytest.mark.parametrize("allowed", [True, False])
+def test_tighter_cap_survives_restart_even_if_reserve_denied(tmp_path, allowed):
+    ledger = tmp_path / "budget.json"
+    original = PersistentEvalBudget(ledger, .02, 2, 8)
+    original.reserve(8000)
+    tighter = PersistentEvalBudget(ledger, .01, 2, 8)
+    if allowed:
+        tighter.reserve(1000)
+    else:
+        with pytest.raises(EvalBudgetExceeded):
+            tighter.reserve(3000)
+    restarted = PersistentEvalBudget(ledger, .02, 2, 8)
+    assert restarted.snapshot()["cap_yuan"] == .01
+    with pytest.raises(EvalBudgetExceeded):
+        original.reserve(3000)
+
+
+@pytest.mark.parametrize("with_ledger", [True, False])
+def test_live_rejects_ledger_without_budget(monkeypatch, tmp_path, capsys, with_ledger):
+    from evals import __main__ as cli
+
+    extra = ["--budget-file", str(tmp_path / "ledger.json")] if with_ledger else []
+    monkeypatch.setattr("sys.argv", ["evals", "live", *extra])
+    monkeypatch.setattr(cli, "run", lambda args: pytest.fail("必须先校验预算"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "--budget-yuan" in capsys.readouterr().err
+
+
+def test_rejected_first_request_keeps_cap_and_never_rounds_up(tmp_path):
+    ledger = tmp_path / "budget.json"
+    with pytest.raises(EvalBudgetExceeded):
+        PersistentEvalBudget(ledger, .0000019, 2, 8).reserve(2)
+    assert PersistentEvalBudget(ledger, 1, 2, 8).snapshot()["cap_yuan"] == .000001
+    for invalid in (float("nan"), float("inf"), 0):
+        with pytest.raises(EvalBudgetExceeded):
+            PersistentEvalBudget(ledger, invalid, 2, 8)
+        with pytest.raises(EvalBudgetExceeded):
+            PersistentEvalBudget(ledger, 1, invalid, 8)
+        with pytest.raises(EvalBudgetExceeded):
+            micro_cost(1, 1, 2, invalid)
+
+
 def test_pricing_guard_and_worst_case_estimation(tmp_path: Path):
     """单价缺失/非正数必须直接拒绝；最坏预留按消息 UTF-8 字节 + Schema + 最大输出估算。"""
     with pytest.raises(EvalBudgetExceeded):
