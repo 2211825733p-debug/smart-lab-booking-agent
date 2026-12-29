@@ -136,6 +136,7 @@ jobs:
             --local-head-sha "$LOCAL_SHA" \
             --expected-verified-sha "$EXPECTED_VERIFIED_SHA"
           gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$EXPECTED_VERIFIED_SHA" \
             --title "$RELEASE_TITLE" \
             --notes-file "candidate/docs/releases/${RELEASE_TAG}.md"
