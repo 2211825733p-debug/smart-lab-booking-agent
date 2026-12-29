@@ -3,7 +3,7 @@
 接口前缀：/api/reservation
 """
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Header, Path, Query
 from sqlalchemy.orm import Session
 
 from app.common.response import Response
@@ -56,9 +56,10 @@ def list_reservations(
     return Response.success(data=result)
 
 
-@router.post("", summary="提交实验室或设备预约（需登录）")
+@router.post("", summary="提交实验室或设备预约（需登录，支持 Idempotency-Key 幂等防重）")
 def create_reservation(
     data: ReservationCreateRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -66,9 +67,19 @@ def create_reservation(
     提交预约申请（POST /api/reservation）：
     - equipment_id 不传或为 null -> 预约整间实验室
     - equipment_id 传设备 ID -> 预约指定设备
-    底层执行 7 重校验、父行悲观锁与半开区间冲突检测，成功后状态为 0（待审核）。
+    - 可选请求头 Idempotency-Key（>=8 字符）：防止连续点击或超时重发产生重复预约，同时保留有意多台预约能力。
     """
-    result = reservation_service.create_reservation(db, current_user, data)
+    cleaned_key = (idempotency_key or "").strip()
+    scoped_action_id = (
+        f"manual:{current_user.id}:{cleaned_key}" if len(cleaned_key) >= 8 else None
+    )
+    result = reservation_service.create_reservation(
+        db,
+        current_user,
+        data,
+        action_id=scoped_action_id,
+        return_existing_on_duplicate=bool(scoped_action_id),
+    )
     return Response.success(data=result, message="预约已提交，请等待管理员审核")
 
 
@@ -83,14 +94,16 @@ def cancel_reservation(
     return Response.success(data=result, message="预约已取消")
 
 
-@router.put("/{reservation_id}/audit", summary="管理员审核预约（通过 / 拒绝）")
+@router.put("/{reservation_id}/audit", summary="管理员审核预约（通过 / 拒绝，支持选填审核备注）")
 def audit_reservation(
     data: ReservationAuditRequest,
     reservation_id: int = Path(..., ge=1, description="预约记录 ID"),
     _admin: User = Depends(get_current_admin_for_write),
     db: Session = Depends(get_db),
 ):
-    """在写事务内复核管理员权限，仅待审核预约可审核。"""
-    result = reservation_service.audit_reservation(db, reservation_id, data.status)
+    """在写事务内按统一锁序复核管理员权限、资源状态与容量，仅待审核预约可审核。"""
+    result = reservation_service.audit_reservation(
+        db, reservation_id, data.status, audit_remark=data.audit_remark
+    )
     msg = "审核已通过" if data.status == 1 else "已拒绝该预约申请"
     return Response.success(data=result, message=msg)

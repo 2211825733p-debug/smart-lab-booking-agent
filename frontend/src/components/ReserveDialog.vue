@@ -94,9 +94,11 @@
 
       <el-form-item v-if="slots?.available === false" label="可改约">
         <div class="slot-panel" aria-live="polite">
-          <span v-if="!slots.alternatives.length">未来七天没有同等时长的空档</span>
+          <span v-if="!slots.alternatives.length && !slots.alternative_labs?.length">
+            未来七天没有同等时长的空档
+          </span>
           <template v-else>
-            <span>当前时段不可约，点击可填入同等时长的空档</span>
+            <span v-if="slots.alternatives.length">当前时段不可约，点击可填入同等时长的空档</span>
             <el-button
               v-for="slot in slots.alternatives"
               :key="slot.date + slot.start_time"
@@ -110,6 +112,15 @@
                 slot.end_time
               }}
             </el-button>
+            <div
+              v-if="slots.alternative_labs?.length"
+              style="width: 100%; margin-top: 4px; color: #606266; font-size: 12px"
+            >
+              同时段其他可用实验室：
+              <span v-for="(alt, i) in slots.alternative_labs" :key="alt.lab_id">
+                {{ i > 0 ? '、' : '' }}<strong>{{ alt.lab_name }}</strong>（{{ alt.reason }}）
+              </span>
+            </div>
           </template>
         </div>
       </el-form-item>
@@ -150,6 +161,15 @@ const emit = defineEmits(['success'])
 const visible = ref(false)
 const submitting = ref(false)
 const formRef = ref()
+// 单次预约草稿幂等键：仅当打开弹窗或修改预约核心要素时刷新，防止连续连点或超时重试重复建单
+const idempotencyKey = ref('')
+
+function rotateIdempotencyKey() {
+  idempotencyKey.value =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 // 当前预约目标的展示信息（由父组件调用 open() 时传入）
 const target = reactive({
@@ -215,7 +235,10 @@ watch(
     form.start_time,
     form.end_time
   ],
-  refreshSlots
+  () => {
+    rotateIdempotencyKey()
+    refreshSlots()
+  }
 )
 
 function selectSlot(slot) {
@@ -276,10 +299,11 @@ const open = (options) => {
     end_time: '',
     remark: ''
   })
+  rotateIdempotencyKey()
   visible.value = true
 }
 
-/** 提交预约到后端 POST /api/reservation */
+/** 提交预约到后端 POST /api/reservation（附带幂等键防重） */
 const handleSubmit = async () => {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
@@ -290,14 +314,17 @@ const handleSubmit = async () => {
 
   submitting.value = true
   try {
-    const res = await createReservationApi({
-      lab_id: target.labId,
-      equipment_id: target.equipmentId,
-      date: form.date,
-      start_time: form.start_time,
-      end_time: form.end_time,
-      remark: form.remark ? form.remark.trim() : null
-    })
+    const res = await createReservationApi(
+      {
+        lab_id: target.labId,
+        equipment_id: target.equipmentId,
+        date: form.date,
+        start_time: form.start_time,
+        end_time: form.end_time,
+        remark: form.remark ? form.remark.trim() : null
+      },
+      idempotencyKey.value
+    )
     ElMessage.success(res.message || '预约已提交，请等待管理员审核')
     visible.value = false
     emit('success', res.data)

@@ -52,6 +52,28 @@ def book(c, **fields):
     return reservation_service.create_reservation(c.db, c.student, ReservationCreateRequest(**(payload | fields)))
 
 
+def test_cancel_receipt_and_transaction_rollback(case, monkeypatch):
+    from app.models.ai_receipt import AIReceipt, receipt_key
+    c = case
+    created = book(c)
+    action = json.loads(c.tools["prepare_cancel_reservation"].invoke({"reservation_id": created.id}))
+    action_confirm_service.confirm_pending_action(c.db, c.student, action["action_id"])
+    receipt = c.db.query(AIReceipt).filter_by(action_key=receipt_key(action["action_id"])).one()
+    assert receipt.cancelled and receipt.reservation_id == created.id
+
+    def fail_commit():
+        c.db.flush()
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(c.db, "commit", fail_commit)
+    req = ReservationCreateRequest(lab_id=c.cs, date=c.mon, start_time="10:00", end_time="11:00")
+    with pytest.raises(RuntimeError, match="commit failed"):
+        reservation_service.create_reservation(c.db, c.student, req, action_id="failed-write")
+    c.db.rollback()
+    assert c.db.query(AIReceipt).count() == 1
+    assert c.db.query(Reservation).count() == 1
+
+
 def preview(c, **fields):
     payload = dict(lab_id=c.cs, equipment_id=c.gpu, date=c.sat, start_time="10:00", end_time="11:00")
     return json.loads(c.tools["prepare_lab_reservation"].invoke(payload | fields))

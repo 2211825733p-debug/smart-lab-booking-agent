@@ -57,6 +57,22 @@
                 <div>
                   <strong>开放时段：</strong>{{ lab.open_time || '--' }} ~
                   {{ lab.close_time || '--' }}
+                  <el-tag
+                    v-if="lab.name === '化学实验室'"
+                    size="small"
+                    type="warning"
+                    style="margin-left: 6px"
+                  >
+                    周末闭馆
+                  </el-tag>
+                  <el-tag
+                    v-else-if="lab.name === '计算机实验室'"
+                    size="small"
+                    type="info"
+                    style="margin-left: 6px"
+                  >
+                    周末 09:00–17:00
+                  </el-tag>
                 </div>
                 <div style="color: #909399; margin-top: 6px; min-height: 40px">
                   {{ lab.description || '暂无简介' }}

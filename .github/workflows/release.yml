@@ -1,0 +1,141 @@
+# 手动触发正式发布工作流（禁止普通 push 自动发版）
+# 安全设计：
+# 1. 拆分为只读 verify 与写权限 publish 两个 Job，严格隔离脚本执行信任边界；
+# 2. verify 与 publish 均只执行当前可信工作流版本（${{ github.sha }}）中的校验脚本，绝不执行候选提交里的脚本；
+# 3. verify 先纯远端校验 target_sha 属于本仓库 main HEAD 且 CI 四项必需任务成功，再检出候选内容校验版本与说明；
+# 4. publish 在紧邻 gh release create 之前再次只读复核 main HEAD、已验证完整 SHA、ci.yml 与四项任务、版本、
+#    标签与 Release 冲突，并将发布始终固定到核验过的 SHA（仍无法消除 API 复核到创建之间的毫秒级极短 TOCTOU 窗口，
+#    建议配合 GitHub 分支保护/标签保护规则进一步收敛）。
+# 5. rag-eval.yml 为可选手动工作流，不纳入必需发布检查，避免循环等待。
+name: Manual Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的版本标签（严格格式 vX.Y.Z，例如 v0.3.0）"
+        required: true
+        type: string
+      title:
+        description: "Release 标题"
+        required: true
+        type: string
+      target_sha:
+        description: "已通过 CI 检查的 main 分支 40 位完整提交 SHA"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release gate (read-only)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      verified_sha: ${{ steps.gate.outputs.verified_sha }}
+    steps:
+      # 先检出可信工作流版本，确保门禁逻辑本身不受候选提交篡改
+      - name: Checkout trusted workflow commit (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 在检出候选提交之前，先用可信脚本只读核验目标属于本仓库 main HEAD 且 CI 四项全绿
+      - name: Pre-verify target commit on remote main (before candidate checkout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -eu
+          python trusted/scripts/verify_release_gate.py --remote-only
+
+      # 远端归属核验通过后，才检出候选提交内容（仅作为被检查的数据目录，不执行其中脚本）
+      - name: Checkout candidate commit as data (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Run full read-only release gate verification (trusted script)
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -eu
+          LOCAL_SHA="$(git -C candidate rev-parse HEAD)"
+          python trusted/scripts/verify_release_gate.py \
+            --repo-root candidate \
+            --local-head-sha "$LOCAL_SHA"
+          echo "verified_sha=${LOCAL_SHA}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    steps:
+      # 写权限 Job 同样只执行可信工作流版本中的门禁脚本，绝不使用写令牌执行候选脚本
+      - name: Checkout trusted workflow commit (read-only credentials)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+
+      # 候选提交仅作为只读数据检出（用于核对四处版本与读取 Release 说明正文）
+      - name: Checkout verified commit as data (read-only credentials)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.verified_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 紧邻写入位置再次只读复核全部发布前置条件，通过后立即针对固定 verified_sha 创建 Release
+      - name: Re-verify gate immediately before creating GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TITLE: ${{ inputs.title }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          EXPECTED_VERIFIED_SHA: ${{ needs.verify.outputs.verified_sha }}
+        run: |
+          set -eu
+          LOCAL_SHA="$(git -C candidate rev-parse HEAD)"
+          python trusted/scripts/verify_release_gate.py \
+            --repo-root candidate \
+            --local-head-sha "$LOCAL_SHA" \
+            --expected-verified-sha "$EXPECTED_VERIFIED_SHA"
+          gh release create "$RELEASE_TAG" \
+            --target "$EXPECTED_VERIFIED_SHA" \
+            --title "$RELEASE_TITLE" \
+            --notes-file "candidate/docs/releases/${RELEASE_TAG}.md"

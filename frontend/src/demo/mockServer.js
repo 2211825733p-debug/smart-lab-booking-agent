@@ -202,7 +202,17 @@ function createSeedDatabase() {
   }
 }
 
-/** 读取演示数据库（如损坏或首次访问则自动重建种子数据） */
+/** 判断一条预约是否已经过结束时间（本地时间 YYYY-MM-DDTHH:MM 字典序比较） */
+function reservationHasEnded(reservation, now = nowIso().slice(0, 16)) {
+  return `${reservation.date}T${reservation.end_time}` <= now
+}
+
+/** 判断一条预约是否仍处于有效占用状态（待审核/已通过且未结束） */
+function isActiveReservation(reservation, now = nowIso().slice(0, 16)) {
+  return [0, 1].includes(reservation.status) && !reservationHasEnded(reservation, now)
+}
+
+/** 读取演示数据库（自动清理过期确认单与已过结束时间的待审核预约） */
 function loadDb() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -210,9 +220,26 @@ function loadDb() {
       const parsed = JSON.parse(raw)
       if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.labs)) {
         if (!parsed.pendingActions) parsed.pendingActions = {}
-        for (const [key, action] of Object.entries(parsed.pendingActions)) {
-          if (!(action?.expires_at > Date.now())) delete parsed.pendingActions[key]
+        const now = nowIso().slice(0, 16)
+        const timestamp = Date.now()
+        let changed = false
+        // 与后端 60 秒过期扫描对齐：自动释放已过结束时间的待审核预约
+        if (Array.isArray(parsed.reservations)) {
+          for (const reservation of parsed.reservations) {
+            if (reservation.status === 0 && reservationHasEnded(reservation, now)) {
+              reservation.status = 3
+              changed = true
+            }
+          }
         }
+        // 清理已过 5 分钟有效期的待确认草案
+        for (const [key, action] of Object.entries(parsed.pendingActions)) {
+          if (!(action?.expires_at > timestamp)) {
+            delete parsed.pendingActions[key]
+            changed = true
+          }
+        }
+        if (changed) saveDb(parsed)
         return parsed
       }
     }
@@ -579,22 +606,25 @@ export async function handleDemoAxiosRequest(config) {
     const targetStatus = body.status ?? lab.status
     const nextOpen = body.open_time ?? lab.open_time
     const nextClose = body.close_time ?? lab.close_time
-    const today = formatDateOffset(0)
-    const hasActive = db.reservations.some(
-      (r) => r.lab_id === lab.id && [0, 1].includes(r.status) && r.date >= today
+    if (nextOpen && nextClose && nextOpen >= nextClose) {
+      return fail('实验室关闭时间必须晚于开放时间')
+    }
+    const now = nowIso().slice(0, 16)
+    const active = db.reservations.filter(
+      (r) => r.lab_id === lab.id && isActiveReservation(r, now)
     )
-    if (targetStatus === 0 && hasActive) {
+    if (targetStatus === 0 && lab.status !== 0 && active.length) {
       return fail('该实验室存在未完成的有效预约，暂不允许关闭', 409)
     }
-    if (hasActive) {
-      const outOfRange = db.reservations.some(
-        (r) =>
-          r.lab_id === lab.id &&
-          [0, 1].includes(r.status) &&
-          r.date >= today &&
-          (r.start_time < nextOpen || r.end_time > nextClose)
-      )
-      if (outOfRange) return fail('缩窄开放时段与现有有效预约冲突，请先处理相关预约', 409)
+    // 仅在实际缩窄开放时段时校验，放宽时间不会误拦已有预约
+    const shrinksHours =
+      (nextOpen && (!lab.open_time || nextOpen > lab.open_time)) ||
+      (nextClose && (!lab.close_time || nextClose < lab.close_time))
+    if (
+      shrinksHours &&
+      active.some((r) => (nextOpen && r.start_time < nextOpen) || (nextClose && r.end_time > nextClose))
+    ) {
+      return fail('缩窄开放时段与现有有效预约冲突，请先处理相关预约', 409)
     }
     Object.assign(lab, {
       name: body.name ?? lab.name,
@@ -615,8 +645,9 @@ export async function handleDemoAxiosRequest(config) {
     const id = Number(labDetailMatch[1])
     if (db.equipments.some((e) => e.lab_id === id))
       return fail('请先删除或迁移该实验室下属设备', 400)
-    if (db.reservations.some((r) => r.lab_id === id && [0, 1].includes(r.status))) {
-      return fail('存在有效预约记录，无法删除该实验室', 400)
+    // 与后端外键语义对齐：存在任何关联预约记录（含历史记录）均禁止删除
+    if (db.reservations.some((r) => r.lab_id === id)) {
+      return fail('存在关联预约记录，无法删除该实验室', 400)
     }
     db.labs = db.labs.filter((l) => l.id !== id)
     saveDb(db)
@@ -705,7 +736,9 @@ export async function handleDemoAxiosRequest(config) {
   if (eqDetailMatch && method === 'delete') {
     if (currentUser.role !== 'admin') return fail('仅管理员可删除设备', 403, 403)
     const id = Number(eqDetailMatch[1])
-    if (db.reservations.some((r) => r.equipment_id === id)) return fail('该设备已关联预约记录', 409)
+    if (db.reservations.some((r) => r.equipment_id === id)) {
+      return fail('该设备存在关联预约记录，无法删除', 400)
+    }
     db.equipments = db.equipments.filter((e) => e.id !== id)
     saveDb(db)
     return ok(null, '删除设备成功')
@@ -764,12 +797,39 @@ export async function handleDemoAxiosRequest(config) {
     if (![1, 2].includes(targetStatus)) return fail('非法审核状态', 422)
     if (targetStatus === 1) {
       const lab = db.labs.find((l) => l.id === rec.lab_id)
-      if (lab?.status !== 1) return fail('实验室未开放')
-      if (rec.date + 'T' + rec.end_time <= nowIso().slice(0, 16)) return fail('预约已过期')
+      if (lab?.status !== 1) return fail('目标实验室当前不可用，无法审核通过')
+      if (rec.date + 'T' + rec.end_time <= nowIso().slice(0, 16)) {
+        rec.status = 3
+        saveDb(db)
+        return fail('该预约时段已过期，无法审核通过')
+      }
       const reason = hoursError(lab, rec.date, rec.start_time, rec.end_time)
       if (reason) return fail(reason)
+      // 补齐设备归属、状态及并发容量复核（整合 PR #1）
+      if (rec.equipment_id !== null) {
+        const equipment = db.equipments.find((item) => item.id === rec.equipment_id)
+        if (equipment?.status !== 1 || equipment.lab_id !== rec.lab_id) {
+          return fail('目标设备当前不可用或已迁移，无法审核通过')
+        }
+        const overlaps = db.reservations.filter(
+          (r) =>
+            r.id !== rec.id &&
+            [0, 1].includes(r.status) &&
+            r.lab_id === rec.lab_id &&
+            r.date === rec.date &&
+            r.start_time < rec.end_time &&
+            r.end_time > rec.start_time &&
+            (r.equipment_id == null || r.equipment_id === equipment.id)
+        )
+        if (overlaps.some((r) => r.equipment_id == null) || peakUsage(overlaps) >= equipment.quantity) {
+          return fail('目标时段已被占用或超出设备可用数量，无法审核通过', 409)
+        }
+      }
     }
     rec.status = targetStatus
+    if (body.audit_remark !== undefined) {
+      rec.audit_remark = String(body.audit_remark || '').trim() || null
+    }
     saveDb(db)
     return ok(enrichReservation(db, rec), targetStatus === 1 ? '审核已通过' : '已拒绝该预约申请')
   }
@@ -853,7 +913,31 @@ export async function handleDemoAxiosRequest(config) {
     return ok(null, '删除用户成功')
   }
 
-  // 9. AI 写操作一次性确认与放弃（与 action_confirm_service 语义完全一致）
+  // 9. AI 写操作一次性确认、放弃、回执与个人配额（与真实后端接口对齐）
+  if (rawUrl === '/api/ai/quota' && method === 'get') {
+    return ok({
+      used_today: 0,
+      daily_limit: 60,
+      remaining_today: 60,
+      rpm_limit: 6,
+      mode: 'demo_local'
+    })
+  }
+
+  const receiptMatch = /^\/api\/ai\/actions\/([^/]+)\/receipt$/.exec(rawUrl)
+  if (receiptMatch && method === 'get') {
+    const rec = (db.aiReceipts || {})[receiptMatch[1]]
+    if (!rec || rec.user_id !== currentUser.id || rec.token_version !== currentUser.token_version) {
+      return ok({ confirmed: false })
+    }
+    const verb = rec.cancelled ? '已取消' : '已提交'
+    return ok({
+      confirmed: true,
+      reservation_id: rec.reservation_id,
+      message: `已核实，预约 #${rec.reservation_id} ${verb}。`
+    })
+  }
+
   const confirmMatch = /^\/api\/ai\/actions\/([^/]+)\/confirm$/.exec(rawUrl)
   if (confirmMatch && method === 'post') {
     const actionId = confirmMatch[1]
@@ -862,6 +946,7 @@ export async function handleDemoAxiosRequest(config) {
     if (action.user_id !== currentUser.id) return fail('无权确认他人待办操作', 403, 403)
     if (action.token_version !== currentUser.token_version) return fail('登录会话已过期', 404)
     delete db.pendingActions[actionId]
+    if (!db.aiReceipts) db.aiReceipts = {}
 
     if (action.action_type === 'create_reservation') {
       const res = validateAndCreateReservation(db, currentUser, action.payload, true)
@@ -869,6 +954,13 @@ export async function handleDemoAxiosRequest(config) {
         saveDb(db)
         return fail(res.error, res.code || 400)
       }
+      db.aiReceipts[actionId] = {
+        user_id: currentUser.id,
+        token_version: currentUser.token_version,
+        reservation_id: res.record.id,
+        cancelled: false
+      }
+      saveDb(db)
       return ok(
         res.record,
         `✅ 预约已正式提交（编号 #${res.record.id}），当前状态为「待审核」，可到「我的预约」查看`
@@ -882,6 +974,12 @@ export async function handleDemoAxiosRequest(config) {
         return fail('预约状态已变化，当前不可取消', 400)
       }
       rec.status = 3
+      db.aiReceipts[actionId] = {
+        user_id: currentUser.id,
+        token_version: currentUser.token_version,
+        reservation_id: rec.id,
+        cancelled: true
+      }
       saveDb(db)
       return ok(enrichReservation(db, rec), `✅ 预约 #${rec.id} 已成功取消`)
     }
@@ -972,14 +1070,24 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
     })
   }
 
-  // 草案始终使用明确的预约编号或完整的预约参数。
-  if (q.includes('取消') && (q.includes('预约') || /[#＃编号]/.test(q))) {
+  // 整合 PR #1：优先识别规章制度问题，避免“实验室/周末/零食/取消规则”被误判成实验室列表或写草案
+  const asksAboutRules =
+    /零食|饮料|周末|规则|安全|防护|护目镜|手套|违规|损坏|故障|报修|通过后.*取消|能不能取消/.test(q)
+  const asksAboutReservations = q.includes('我的预约') || (q.includes('查') && q.includes('预约'))
+
+  // 草案始终使用明确的预约编号或完整的预约参数；且流式期间保存前会重新读取最新 localStorage
+  if (!asksAboutRules && q.includes('取消') && (q.includes('预约') || /[#＃编号]/.test(q)) && !q.includes('查')) {
     await emitTool('list_my_reservations', '查询我的预约', '查询可取消的预约')
-    const pending = db.reservations.filter((r) => r.user_id === currentUser.id && r.status === 0)
+    const latestDb = loadDb()
+    const latestUser = authenticate(latestDb, headers)
+    if (!latestUser) throw new Error('登录已失效，请重新登录')
+    const pending = latestDb.reservations.filter(
+      (r) => r.user_id === latestUser.id && r.status === 0
+    )
     const { target, error } = cancellationTarget(pending, q)
     if (error) replyText = error
     else {
-      const r = enrichReservation(db, target)
+      const r = enrichReservation(latestDb, target)
       const title = '确认取消预约 #' + r.id
       const summary = {
         title,
@@ -994,18 +1102,25 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
       await offer('cancel_reservation', { reservation_id: r.id }, summary)
       replyText = '请核对取消对象 #' + r.id + '。只有点击确认执行后才会取消。'
     }
-  } else if (/空闲|空档|有空|可用时段|可约|能约|有没有空|能否预约|可以预约|还有空|余量|剩余|空余/.test(q)) {
+  } else if (
+    !asksAboutRules &&
+    /空闲|空档|有空|可用时段|可约|能约|有没有空|能否预约|可以预约|还有空|余量|剩余|空余/.test(q)
+  ) {
     const { payload, error } = parseBookingIntent(db, q, formatDateOffset, true)
     if (error) replyText = error
     else {
       await emitTool('get_availability', '查询可用时段', '读取当前演示数据')
       replyText = describeOptions(availability(loadDb(), payload, nowIso()))
     }
-  } else if (q.includes('预约') && !q.includes('查') && !q.includes('我的')) {
-    const { payload, error } = parseBookingIntent(db, q, formatDateOffset)
+  } else if (!asksAboutRules && !asksAboutReservations && q.includes('预约')) {
+    await emitTool('list_open_labs', '查询开放实验室列表', `共读取到 ${db.labs.length} 间实验室`)
+    const latestDb = loadDb()
+    const latestUser = authenticate(latestDb, headers)
+    if (!latestUser) throw new Error('登录已失效，请重新登录')
+    const { payload, error } = parseBookingIntent(latestDb, q, formatDateOffset)
     if (error) replyText = error
     else {
-      const check = validateAndCreateReservation(db, currentUser, payload, false)
+      const check = validateAndCreateReservation(latestDb, latestUser, payload, false)
       if (check.error) replyText = '无法生成确认单。' + check.error
       else {
         const { lab, equipment } = check
@@ -1033,7 +1148,8 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
   }
   // 场景 C：查当前开放实验室与设备
   else if (
-    !q.includes('周末') &&
+    !asksAboutRules &&
+    !asksAboutReservations &&
     (q.includes('开放') || q.includes('实验室') || q.includes('设备') || q.includes('几点'))
   ) {
     await emitTool('list_open_labs', '查询开放实验室列表', '读取本地演示库实验室状态')
@@ -1051,7 +1167,7 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
       `目前全站共有 **${eqCount} 台** 正常可预约设备。你可以直接说 **「帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验」** 来体验预约确认卡片！`
   }
   // 场景 D：查我的预约
-  else if (q.includes('我的预约') || (q.includes('查') && q.includes('预约'))) {
+  else if (!asksAboutRules && asksAboutReservations) {
     const mine = db.reservations
       .filter((r) => r.user_id === currentUser.id)
       .sort((a, b) => b.id - a.id)
@@ -1073,7 +1189,7 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
     }
   }
   // 场景 E：规章制度 RAG 知识库问题
-  else if (q.includes('零食') || q.includes('周末') || q.includes('规则') || q.includes('安全')) {
+  else if (asksAboutRules) {
     await emitTool(
       'search_lab_kb',
       '检索规章制度知识库',

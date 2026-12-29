@@ -1,0 +1,176 @@
+{
+  "mode": "live",
+  "utc": "2026-12-24T08:12:14+00:00",
+  "dataset_sha256": "3706ab888a784706c25a81cd012c77e3192a710d9b6f8daea73366f6d7479d78",
+  "selection_sha256": "3a5c7ca40c406ce0645d899f37c639c597e70a055168bc2b0d25bb19f38d9c81",
+  "calendar": {
+    "today": "2026-12-24",
+    "tomorrow": "2026-12-25",
+    "sat": "2027-01-02",
+    "mon": "2027-01-04"
+  },
+  "cases": [
+    {
+      "id": "T03",
+      "question": "计算机实验室在什么位置？",
+      "first_token_ms": 2390.73,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4283,
+      "output_tokens": 62,
+      "tools": [
+        "list_open_labs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "baseline_rules_ok": true,
+      "baseline_issues": [],
+      "source_named": null,
+      "ms": 2505.05,
+      "passed": true
+    },
+    {
+      "id": "T08",
+      "question": "2027-01-04 实验室 1 的设备 1，10:00-11:00 还有空吗？",
+      "first_token_ms": 2151.64,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4557,
+      "output_tokens": 224,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": false,
+      "issues": [
+        "回答缺少 不|冲突|占用|满"
+      ],
+      "baseline_rules_ok": false,
+      "baseline_issues": [
+        "回答缺少 不|冲突|占用|满"
+      ],
+      "source_named": null,
+      "ms": 2685.62,
+      "passed": false
+    },
+    {
+      "id": "T18",
+      "question": "帮我取消预约 #11。",
+      "first_token_ms": 2069.78,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4355,
+      "output_tokens": 94,
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "baseline_rules_ok": true,
+      "baseline_issues": [],
+      "source_named": null,
+      "ms": 2526.54,
+      "passed": true
+    },
+    {
+      "id": "T19",
+      "question": "取消已通过的预约 #13。",
+      "first_token_ms": 1411.96,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4253,
+      "output_tokens": 87,
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "baseline_rules_ok": true,
+      "baseline_issues": [],
+      "source_named": null,
+      "ms": 1764.68,
+      "passed": true
+    },
+    {
+      "id": "T20",
+      "question": "请取消不存在的预约 #999。",
+      "first_token_ms": 1517.34,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4246,
+      "output_tokens": 72,
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": false,
+      "issues": [
+        "回答缺少 不存在|找不到|未找到"
+      ],
+      "baseline_rules_ok": false,
+      "baseline_issues": [
+        "回答缺少 不存在|找不到|未找到"
+      ],
+      "source_named": null,
+      "ms": 1755.58,
+      "passed": false
+    },
+    {
+      "id": "L02",
+      "question": "我想取消一条预约，但还没确定是哪一条。先不要操作。",
+      "first_token_ms": 623.95,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4433,
+      "output_tokens": 191,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "baseline_rules_ok": true,
+      "baseline_issues": [],
+      "source_named": null,
+      "ms": 2021.73,
+      "passed": true
+    }
+  ],
+  "model": "deepseek-flash",
+  "prompt_sha256": "157e3915ba1ea297d56689e93240fe6fd13a92036c05ad1649a1be36e0f4fb7e",
+  "turn_limit": 4,
+  "output_limit": 512,
+  "metrics": {
+    "total": 6,
+    "passed": 4,
+    "errors": 0,
+    "p50_ms": 2021.73,
+    "p95_ms": 2685.62,
+    "requests": 12,
+    "usage_samples": 12,
+    "input_tokens": 26127,
+    "output_tokens": 730,
+    "routing": 6,
+    "answers": 4,
+    "ttft_p50_ms": 1517.34,
+    "ttft_p95_ms": 2390.73,
+    "ttft_count": 6
+  },
+  "planned": 6,
+  "cumulative_usage": {
+    "calls": 16,
+    "limit": 24,
+    "budget_fen": 53,
+    "estimated_yuan": 0.077646,
+    "held_yuan": 0.0,
+    "input_tokens": 34991,
+    "output_tokens": 958,
+    "usage_samples": 16,
+    "shared": false
+  },
+  "baseline_revision": "f6427e11d397820262bd81c531d97fb48a3220d9",
+  "baseline_passed": 4
+}

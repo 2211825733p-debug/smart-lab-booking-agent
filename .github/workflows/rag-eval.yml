@@ -1,0 +1,102 @@
+# 独立 RAG 检索评测工作流（仅手动触发，不阻塞常规 CI 与 release.yml）
+# 说明：运行主集（16 题）与冻结复核集（10 题），禁止调用任何真实付费大模型。
+name: RAG Evaluation (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      allow_model_download:
+        description: "缓存缺失时是否允许首次下载开源向量模型 BAAI/bge-small-zh-v1.5"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  rag-eval:
+    name: RAG Main & Holdout Evaluation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install CPU PyTorch and backend requirements
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --no-cache-dir -r requirements.txt
+
+      - name: Cache HuggingFace embedding model
+        id: hf-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hf_cache
+          key: hf-bge-small-zh-v1.5-${{ hashFiles('backend/requirements.txt') }}
+          restore-keys: |
+            hf-bge-small-zh-v1.5-
+
+      - name: Prepare embedding model when cache misses
+        working-directory: backend
+        env:
+          HF_HOME: ${{ runner.temp }}/hf_cache
+          ALLOW_DOWNLOAD: ${{ inputs.allow_model_download }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          cache_dir = Path(os.environ["HF_HOME"]) / "hub"
+          has_model = cache_dir.exists() and any(cache_dir.glob("models--BAAI--bge-small-zh-v1.5*"))
+          allow = os.environ.get("ALLOW_DOWNLOAD", "true").lower() == "true"
+
+          if has_model:
+              print("[OK] 已命中本地向量模型缓存，无需下载")
+          elif not allow:
+              raise SystemExit("[FAIL] 向量模型缓存缺失且 allow_model_download=false，拒绝将未执行算作通过")
+          else:
+              print("[INFO] 缓存缺失，首次下载开源向量模型 BAAI/bge-small-zh-v1.5...")
+              from sentence_transformers import SentenceTransformer
+              SentenceTransformer("BAAI/bge-small-zh-v1.5")
+              print("[OK] 向量模型准备完成")
+          PY
+
+      - name: Run RAG main set and frozen holdout set offline (no paid LLM)
+        working-directory: backend
+        env:
+          HF_HOME: ${{ runner.temp }}/hf_cache
+          HF_HUB_OFFLINE: "1"
+          LLM_API_KEY: ""
+          RAG_WARMUP_ON_STARTUP: "false"
+        run: |
+          set -eu
+          python -m evals rag --out eval-reports/ci-rag
+          python -m evals rag --holdout --out eval-reports/ci-rag
+          python - <<'PY'
+          import json
+          for path in ("eval-reports/ci-rag/rag.json", "eval-reports/ci-rag/holdout/rag.json"):
+              data = json.load(open(path, encoding="utf-8"))
+              total = data["metrics"]["total"]
+              errors = data["metrics"]["errors"]
+              passed = data["metrics"]["passed"]
+              assert total > 0 and errors == 0 and passed == total, (path, data["metrics"])
+              print(f"[OK] {path}: {passed}/{total}")
+          PY
+
+      - name: Upload RAG evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-evaluation-reports
+          path: backend/eval-reports/ci-rag/
+          if-no-files-found: error

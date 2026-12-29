@@ -46,6 +46,121 @@ def free_ranges(rows, quantity: int, first: int, last: int):
     return free
 
 
+def _find_alternative_labs(
+    db: Session,
+    target_lab: Lab,
+    target_equipment: Equipment | None,
+    day: str,
+    start_time: str,
+    end_time: str,
+    *,
+    limit: int = 2,
+) -> list[dict]:
+    """
+    跨实验室替代推荐（确定性数据库实时查询，绝不凭空编造）：
+    - 若原请求为设备预约：查找其他开放中且拥有同名正常设备、在同时段有余量的实验室；
+    - 若原请求为整间实验室预约：查找其他开放中且在同时段整间空闲的实验室（优先容量相近或更大）。
+    """
+    other_labs = (
+        db.query(Lab)
+        .filter(Lab.id != target_lab.id, Lab.status == 1)
+        .order_by((Lab.capacity >= target_lab.capacity).desc(), Lab.capacity.desc(), Lab.id.asc())
+        .all()
+    )
+    if not other_labs:
+        return []
+
+    req_start, req_end = minutes(start_time), minutes(end_time)
+    suggestions: list[dict] = []
+
+    for alt_lab in other_labs:
+        alt_hours = opening_hours(alt_lab, day)
+        if not alt_hours:
+            continue
+        open_m, close_m = map(minutes, alt_hours)
+        if req_start < open_m or req_end > min(close_m, 1439):
+            continue
+
+        if target_equipment is not None:
+            alt_eq = (
+                db.query(Equipment)
+                .filter(
+                    Equipment.lab_id == alt_lab.id,
+                    Equipment.status == 1,
+                    Equipment.name == target_equipment.name,
+                )
+                .first()
+            )
+            if not alt_eq:
+                continue
+            rows = (
+                db.query(
+                    Reservation.date,
+                    Reservation.start_time,
+                    Reservation.end_time,
+                    Reservation.equipment_id,
+                )
+                .filter(
+                    Reservation.lab_id == alt_lab.id,
+                    Reservation.date == day,
+                    Reservation.status.in_([0, 1]),
+                    (Reservation.equipment_id == alt_eq.id) | (Reservation.equipment_id.is_(None)),
+                )
+                .all()
+            )
+            free = free_ranges(rows, alt_eq.quantity, req_start, req_end)
+            if any(a <= req_start and req_end <= b for a, b, _ in free):
+                suggestions.append(
+                    {
+                        "lab_id": alt_lab.id,
+                        "lab_name": alt_lab.name,
+                        "equipment_id": alt_eq.id,
+                        "equipment_name": alt_eq.name,
+                        "capacity": alt_lab.capacity,
+                        "date": day,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "reason": f"同一时段有同名可用设备「{alt_eq.name}」（共 {alt_eq.quantity} 台）",
+                    }
+                )
+        else:
+            rows = (
+                db.query(
+                    Reservation.date,
+                    Reservation.start_time,
+                    Reservation.end_time,
+                    Reservation.equipment_id,
+                )
+                .filter(
+                    Reservation.lab_id == alt_lab.id,
+                    Reservation.date == day,
+                    Reservation.status.in_([0, 1]),
+                )
+                .all()
+            )
+            free = free_ranges(rows, 1, req_start, req_end)
+            if any(a <= req_start and req_end <= b for a, b, _ in free):
+                cap_note = f"容量 {alt_lab.capacity} 人"
+                suggestions.append(
+                    {
+                        "lab_id": alt_lab.id,
+                        "lab_name": alt_lab.name,
+                        "equipment_id": None,
+                        "equipment_name": None,
+                        "capacity": alt_lab.capacity,
+                        "date": day,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "reason": f"同一时段整间空闲（{cap_note}）",
+                    }
+                )
+
+        if len(suggestions) >= limit:
+            break
+
+    return suggestions
+
+
 def search(db: Session, data: AvailabilityQuery, *, now: datetime | None = None):
     now = now or datetime.now()
     day = date.fromisoformat(data.date)
@@ -60,8 +175,15 @@ def search(db: Session, data: AvailabilityQuery, *, now: datetime | None = None)
         if not equipment or equipment.lab_id != lab.id or equipment.status != 1:
             raise BusinessException("设备不属于该实验室或正在维修")
     quantity = equipment.quantity if equipment else 1
-    result = dict(date=data.date, lab_name=lab.name, equipment_name=equipment.name if equipment else None,
-                  windows=[], available=None, alternatives=[])
+    result = dict(
+        date=data.date,
+        lab_name=lab.name,
+        equipment_name=equipment.name if equipment else None,
+        windows=[],
+        available=None,
+        alternatives=[],
+        alternative_labs=[],
+    )
     requested = data.start_time is not None
     days = min(7, (date.max - day).days + 1) if requested else 1
     query = db.query(Reservation.date, Reservation.start_time, Reservation.end_time,
@@ -94,6 +216,10 @@ def search(db: Session, data: AvailabilityQuery, *, now: datetime | None = None)
             result["available"] = any(a <= start and end <= b for a, b, _ in free)
             if result["available"]:
                 break
+            # 当前时段不可约时，同步计算同一时段的跨实验室/同设备替代推荐
+            result["alternative_labs"] = _find_alternative_labs(
+                db, lab, equipment, data.date, data.start_time, data.end_time
+            )
         candidates = set()
         for a, b, _ in free:
             if b - a < duration:
@@ -110,7 +236,13 @@ def search(db: Session, data: AvailabilityQuery, *, now: datetime | None = None)
 
 
 def recommendation_text(result):
-    slots = result["alternatives"]
-    if not slots:
-        return "所选日期起七天内没有同等时长的空档"
-    return "可改约 " + "、".join(f"{s['date']} {s['start_time']}–{s['end_time']}" for s in slots)
+    parts = []
+    slots = result.get("alternatives") or []
+    if slots:
+        parts.append("可改约 " + "、".join(f"{s['date']} {s['start_time']}–{s['end_time']}" for s in slots))
+    alt_labs = result.get("alternative_labs") or []
+    if alt_labs:
+        parts.append(
+            "同时间替代实验室：" + "、".join(f"{item['lab_name']}（{item['reason']}）" for item in alt_labs)
+        )
+    return "；".join(parts) if parts else "所选日期起七天内没有同等时长的空档"

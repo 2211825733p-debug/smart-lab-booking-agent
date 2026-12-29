@@ -29,3 +29,8 @@ notes/项目全景代码质量深度评审.md
 # Local evaluation output and temporary synthetic data
 backend/eval-reports/
 backend/eval-*/
+
+# Playwright E2E 运行产物与截图
+frontend/e2e-artifacts/
+frontend/test-results/
+frontend/playwright-report/

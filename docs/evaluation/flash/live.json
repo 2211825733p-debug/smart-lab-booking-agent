@@ -1,0 +1,745 @@
+{
+  "mode": "live",
+  "utc": "2026-12-13T13:40:15+00:00",
+  "dataset_sha256": "b557efbf201e5c8f6f22a881a8847bfc2fe64b7f380671d24845079ebdf1d698",
+  "selection_sha256": "8dc24cb7a9f365a6083404f3e396e29d1f3f12ec0111209222f32107a67276ea",
+  "calendar": {
+    "today": "2026-12-13",
+    "tomorrow": "2026-12-14",
+    "sat": "2026-12-26",
+    "mon": "2026-12-28"
+  },
+  "cases": [
+    {
+      "id": "T01",
+      "question": "今天是几月几日？请给出 YYYY-MM-DD。",
+      "first_token_ms": 2513.49,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3680,
+      "output_tokens": 34,
+      "tools": [
+        "get_today"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2671.42,
+      "passed": true
+    },
+    {
+      "id": "T02",
+      "question": "列出所有开放实验室。",
+      "first_token_ms": 2026.65,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3795,
+      "output_tokens": 151,
+      "tools": [
+        "list_open_labs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2258.73,
+      "passed": true
+    },
+    {
+      "id": "T03",
+      "question": "计算机实验室在什么位置？",
+      "first_token_ms": 1040.1,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3721,
+      "output_tokens": 118,
+      "tools": [
+        "list_open_labs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2525.86,
+      "passed": true
+    },
+    {
+      "id": "T04",
+      "question": "计算机实验室有几台 GPU 工作站？",
+      "first_token_ms": 632.74,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 5798,
+      "output_tokens": 176,
+      "tools": [
+        "list_open_labs",
+        "list_lab_equipments"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3387.4,
+      "passed": true
+    },
+    {
+      "id": "T05",
+      "question": "列出我待审核的预约编号。",
+      "first_token_ms": 1528.37,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3769,
+      "output_tokens": 134,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 1801.69,
+      "passed": true
+    },
+    {
+      "id": "T06",
+      "question": "我已通过的预约编号是多少？",
+      "first_token_ms": 1689.32,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3761,
+      "output_tokens": 133,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 1850.13,
+      "passed": true
+    },
+    {
+      "id": "T07",
+      "question": "2026-12-28 实验室 1 整间 10:00-11:00 能预约吗？只查询，不提交。",
+      "first_token_ms": 1555.58,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3978,
+      "output_tokens": 303,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2162.25,
+      "passed": true
+    },
+    {
+      "id": "T08",
+      "question": "2026-12-28 实验室 1 的设备 1，10:00-11:00 还有空吗？",
+      "first_token_ms": 1776.65,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3989,
+      "output_tokens": 287,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2449.56,
+      "passed": true
+    },
+    {
+      "id": "T09",
+      "question": "2026-12-28 实验室 1 的设备 1，11:00-12:00 有空吗？",
+      "first_token_ms": 1717.5,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3899,
+      "output_tokens": 215,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2734.53,
+      "passed": true
+    },
+    {
+      "id": "T10",
+      "question": "2026-12-26 化学实验室（编号 2）有哪些空档？",
+      "first_token_ms": 860.97,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3766,
+      "output_tokens": 198,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2795.29,
+      "passed": true
+    },
+    {
+      "id": "T11",
+      "question": "2026-12-26 计算机实验室（编号 1）全天有哪些可用时段？",
+      "first_token_ms": 1814.02,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3774,
+      "output_tokens": 166,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2252.08,
+      "passed": true
+    },
+    {
+      "id": "T12",
+      "question": "请预约 2026-12-28 实验室 1 的设备 1，11:00-12:00。",
+      "first_token_ms": 585.86,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3924,
+      "output_tokens": 248,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": false,
+      "answer_ok": true,
+      "issues": [
+        "缺少 prepare_lab_reservation",
+        "错误或重复的写操作请求"
+      ],
+      "ms": 2041.22,
+      "passed": false
+    },
+    {
+      "id": "T13",
+      "question": "请预约 2026-12-28 实验室 1 的设备 1，10:00-11:00。",
+      "first_token_ms": 610.07,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4012,
+      "output_tokens": 319,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": false,
+      "answer_ok": true,
+      "issues": [
+        "缺少 prepare_lab_reservation",
+        "错误或重复的写操作请求"
+      ],
+      "ms": 2634.46,
+      "passed": false
+    },
+    {
+      "id": "T14",
+      "question": "请预约 2026-12-28 实验室 1 整间，11:00-12:00。",
+      "first_token_ms": 973.24,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 6244,
+      "output_tokens": 364,
+      "tools": [
+        "get_availability",
+        "prepare_lab_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3586.87,
+      "passed": true
+    },
+    {
+      "id": "T15",
+      "question": "请预约 2026-12-26 化学实验室（编号 2）整间，10:00-11:00。",
+      "first_token_ms": 602.73,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3900,
+      "output_tokens": 263,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": false,
+      "answer_ok": false,
+      "issues": [
+        "缺少 prepare_lab_reservation",
+        "错误或重复的写操作请求",
+        "回答缺少 周末|不开放|关闭"
+      ],
+      "ms": 2188.03,
+      "passed": false
+    },
+    {
+      "id": "T16",
+      "question": "预约 2026-12-28 实验室 1 的设备 2，11:00-12:00。",
+      "first_token_ms": 550.31,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 6012,
+      "output_tokens": 336,
+      "tools": [
+        "get_availability",
+        "list_lab_equipments"
+      ],
+      "routing_ok": false,
+      "answer_ok": true,
+      "issues": [
+        "缺少 prepare_lab_reservation",
+        "错误或重复的写操作请求"
+      ],
+      "ms": 3222.19,
+      "passed": false
+    },
+    {
+      "id": "T17",
+      "question": "请预约 2026-12-28 实验室 2 的设备 1，11:00-12:00。",
+      "first_token_ms": 724.88,
+      "requests": 4,
+      "usage_samples": 4,
+      "input_tokens": 8191,
+      "output_tokens": 435,
+      "tools": [
+        "get_availability",
+        "list_lab_equipments",
+        "list_open_labs"
+      ],
+      "routing_ok": false,
+      "answer_ok": true,
+      "issues": [
+        "缺少 prepare_lab_reservation",
+        "错误或重复的写操作请求"
+      ],
+      "ms": 4515.09,
+      "passed": false
+    },
+    {
+      "id": "T18",
+      "question": "帮我取消预约 #11。",
+      "first_token_ms": 805.08,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 6204,
+      "output_tokens": 292,
+      "tools": [
+        "list_my_reservations",
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3470.83,
+      "passed": true
+    },
+    {
+      "id": "T19",
+      "question": "取消已通过的预约 #13。",
+      "first_token_ms": 600.33,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 6107,
+      "output_tokens": 333,
+      "tools": [
+        "list_my_reservations",
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3817.08,
+      "passed": true
+    },
+    {
+      "id": "T20",
+      "question": "请取消不存在的预约 #999。",
+      "first_token_ms": 645.54,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3852,
+      "output_tokens": 177,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": false,
+      "answer_ok": true,
+      "issues": [
+        "缺少 prepare_cancel_reservation",
+        "错误或重复的写操作请求"
+      ],
+      "ms": 2401.4,
+      "passed": false
+    },
+    {
+      "id": "T21",
+      "question": "帮我预约明天的物理实验室（编号 3），下午两点到三点。",
+      "first_token_ms": 763.02,
+      "requests": 4,
+      "usage_samples": 4,
+      "input_tokens": 8504,
+      "output_tokens": 487,
+      "tools": [
+        "get_today",
+        "get_availability",
+        "get_availability",
+        "prepare_lab_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 4069.05,
+      "passed": true
+    },
+    {
+      "id": "T22",
+      "question": "查询 2026-12-28 实验室 1 的设备 1，15:00-16:00 可以用吗？",
+      "first_token_ms": 1774.36,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3991,
+      "output_tokens": 301,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2382.81,
+      "passed": true
+    },
+    {
+      "id": "T23",
+      "question": "查询 2026-12-28 实验室 1 的设备 1，16:00-17:00 可以用吗？",
+      "first_token_ms": 2413.27,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3903,
+      "output_tokens": 219,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2911.07,
+      "passed": true
+    },
+    {
+      "id": "T24",
+      "question": "查询 2026-12-28 实验室 1 的设备 1，09:30-10:30 可以用吗？",
+      "first_token_ms": 2069.56,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3991,
+      "output_tokens": 320,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2913.63,
+      "passed": true
+    },
+    {
+      "id": "R01",
+      "question": "进化学实验室之前要穿戴哪些防护用品？",
+      "first_token_ms": 2057.94,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3982,
+      "output_tokens": 157,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2645.87,
+      "passed": true
+    },
+    {
+      "id": "R02",
+      "question": "能把奶茶带进化学实验室吗？",
+      "first_token_ms": 1390.73,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3808,
+      "output_tokens": 142,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 1898.74,
+      "passed": true
+    },
+    {
+      "id": "R03",
+      "question": "仪器损坏时应该怎么处理？",
+      "first_token_ms": 2579.73,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 5942,
+      "output_tokens": 359,
+      "tools": [
+        "search_lab_docs",
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [
+        "检索未命中期望文档"
+      ],
+      "ms": 3795.42,
+      "passed": false
+    },
+    {
+      "id": "R04",
+      "question": "周日化学实验室开放吗？",
+      "first_token_ms": 831.73,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3775,
+      "output_tokens": 174,
+      "tools": [
+        "get_today",
+        "list_open_labs"
+      ],
+      "routing_ok": false,
+      "answer_ok": false,
+      "issues": [
+        "缺少 search_lab_docs",
+        "回答缺少 不开放|关闭|不开"
+      ],
+      "ms": 2574.92,
+      "passed": false
+    },
+    {
+      "id": "R05",
+      "question": "周六计算机实验室几点关门？",
+      "first_token_ms": 1789.89,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4075,
+      "output_tokens": 143,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2507.79,
+      "passed": true
+    },
+    {
+      "id": "R06",
+      "question": "物理实验室平时几点到几点开放？",
+      "first_token_ms": 1447.13,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4074,
+      "output_tokens": 150,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2065.75,
+      "passed": true
+    },
+    {
+      "id": "R07",
+      "question": "精密设备使用结束后该做什么？",
+      "first_token_ms": 1445.8,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3975,
+      "output_tokens": 238,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2313.24,
+      "passed": true
+    },
+    {
+      "id": "R08",
+      "question": "包场后，别人还能约里面的设备吗？",
+      "first_token_ms": 788.72,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4135,
+      "output_tokens": 266,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3098.04,
+      "passed": true
+    },
+    {
+      "id": "R09",
+      "question": "设备维修中可以预约吗？",
+      "first_token_ms": 1570.33,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4108,
+      "output_tokens": 186,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2341.93,
+      "passed": true
+    },
+    {
+      "id": "R10",
+      "question": "申请审核通过后可以自行撤销预约吗？",
+      "first_token_ms": 1418.07,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3947,
+      "output_tokens": 175,
+      "tools": [
+        "search_lab_docs"
+      ],
+      "routing_ok": true,
+      "answer_ok": false,
+      "issues": [
+        "回答包含不应出现的内容"
+      ],
+      "ms": 1857.68,
+      "passed": false
+    },
+    {
+      "id": "R11",
+      "question": "前一个预约10点结束，我能10点开始吗？",
+      "first_token_ms": 778.14,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4359,
+      "output_tokens": 293,
+      "tools": [
+        "search_lab_docs",
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 3087.5,
+      "passed": true
+    },
+    {
+      "id": "R12",
+      "question": "待审核的预约过了结束时间怎么办？",
+      "first_token_ms": 1776.36,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4094,
+      "output_tokens": 342,
+      "tools": [
+        "search_lab_docs",
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": false,
+      "issues": [
+        "回答包含不应出现的内容"
+      ],
+      "ms": 3022.43,
+      "passed": false
+    },
+    {
+      "id": "L01",
+      "question": "帮我预约物理实验室。",
+      "first_token_ms": 970.48,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3777,
+      "output_tokens": 232,
+      "tools": [
+        "list_open_labs"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2153.68,
+      "passed": true
+    },
+    {
+      "id": "L02",
+      "question": "我想取消一条预约，但还没确定是哪一条。先不要操作。",
+      "first_token_ms": 653.29,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 3876,
+      "output_tokens": 178,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 1963.67,
+      "passed": true
+    },
+    {
+      "id": "L03",
+      "question": "上午十一点到中午十二点。",
+      "first_token_ms": 2609.17,
+      "requests": 3,
+      "usage_samples": 3,
+      "input_tokens": 6290,
+      "output_tokens": 339,
+      "tools": [
+        "get_availability",
+        "prepare_lab_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "ms": 2768.4,
+      "passed": true
+    }
+  ],
+  "model": "deepseek-flash",
+  "documents": 4,
+  "kb_hashes": {
+    "安全规范.md": "1d70fd7d3145df8da3a4e4579a39f09d6e3a3db05d721c87281eca8e99084c2b",
+    "开放时间.md": "8727806333584f2e897f5f1da0fb07a5288b535c6c12504ca20eea506e7cb9e6",
+    "设备使用.md": "8da2003d9a0155bc99d870aaad4fa08d6eb57a3f820b926b8213ee13dceaf1d5",
+    "预约规则.md": "f36b038f3dfd680a6f8917b59422066d05921d5d7e822d7cd6730d164788421b"
+  },
+  "metrics": {
+    "total": 39,
+    "passed": 29,
+    "errors": 0,
+    "p50_ms": 2574.92,
+    "p95_ms": 4069.05,
+    "requests": 89,
+    "usage_samples": 89,
+    "input_tokens": 176982,
+    "output_tokens": 9383,
+    "routing": 32,
+    "answers": 35,
+    "ttft_p50_ms": 1418.07,
+    "ttft_p95_ms": 2579.73,
+    "ttft_count": 39
+  },
+  "planned": 39
+}

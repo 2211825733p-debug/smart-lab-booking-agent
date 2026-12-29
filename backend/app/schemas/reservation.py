@@ -71,6 +71,9 @@ class ReservationAuditRequest(BaseModel):
     """
 
     status: Literal[1, 2] = Field(..., description="审核结果：1-已通过，2-已拒绝")
+    audit_remark: str | None = Field(
+        default=None, max_length=255, description="审核备注/拒绝原因（选填）"
+    )
 
 
 class ReservationResponse(BaseModel):
@@ -89,6 +92,7 @@ class ReservationResponse(BaseModel):
     start_time: str
     end_time: str
     remark: str | None = None
+    audit_remark: str | None = None
     # 0-待审核，1-已通过，2-已拒绝，3-已取消
     status: int
     create_time: datetime | None = None

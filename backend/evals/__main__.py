@@ -1,4 +1,4 @@
-"""python -m evals [tools|rag|live] — run as a dedicated process from backend/."""
+"""python -m evals [tools|rag|live|mock] — run as a dedicated process from backend/."""
 import argparse
 import asyncio
 from datetime import datetime, timezone
@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
-from .score import check_result, metrics
+from .score import GRADER_COMPARABILITY_NOTE, GRADER_VERSION, check_result, metrics
 
 
 def load_cases(path, dates, mode, ids):
@@ -38,33 +38,80 @@ def retrieval(case, search_docs, threshold):
                 score=hits[0]["score"] if hits else None, issues=issues)
 
 
+def _fmt(value):
+    return "N/A（未评估）" if value is None else str(value)
+
+
 def markdown(report):
     mode, s = report["mode"], report["metrics"]
-    name = {"tools":"预约工具回归", "rag":"知识库检索", "live":"对话模型评测"}[mode]
-    lines = [f"# {name}", "", f"通过 **{s['passed']}/{s['total']}**，运行异常 {s['errors']} 项。",
-             f"耗时中位数 {s['p50_ms']} ms，P95 为 {s['p95_ms']} ms。", ""]
+    name = {
+        "tools": "预约工具回归",
+        "rag": "知识库检索",
+        "live": "对话模型评测",
+        "mock": "20 场景离线编排与工具联调评测（Mock）",
+    }[mode]
+    lines = [
+        f"# {name}",
+        "",
+        f"评分器版本：`{report.get('grader_version', GRADER_VERSION)}`  ",
+        f"通过 **{s['passed']}/{s['total']}**（实际评估 {s.get('evaluated', s['total'])}，跳过/异常 {s['errors']}）。",
+        f"耗时中位数 {s['p50_ms']} ms，P95 为 {s['p95_ms']} ms。",
+        "",
+    ]
     if mode == "tools":
         lines.append("固定参数直接调用业务工具。该结果只反映工具输出和数据库状态，不评判对话模型。")
     if mode == "rag":
-        lines.extend([f"模型 {report['model']}，文档 {report['documents']} 份，阈值 {report['threshold']}。",
-                      f"首位命中 {s['top1']}/{s['positive']}，前两位命中 {s['top2']}/{s['positive']}，无关问题正确过滤 {s['rejected']}/{s['negative']}。",
-                      "候选列显示阈值过滤前的首位文档和相似度。耗时不含模型加载和索引构建。"])
+        lines.extend([
+            f"模型 {report['model']}，文档 {report['documents']} 份，阈值 {report['threshold']}。",
+            f"- **来源文件命中 Hit@1**：{_fmt(s['hit_rate_at_1'])}（{s['top1']}/{s['positive_evaluated']}，适用 {s['positive']}）",
+            f"- **来源文件命中 Hit@2**：{_fmt(s['hit_rate_at_2'])}（{s['top2']}/{s['positive_evaluated']}，适用 {s['positive']}）",
+            f"- **MRR**：{_fmt(s['mrr'])}",
+            f"- **无关问题拒答率**：{_fmt(s['negative_rejection_rate'])}（{s['rejected']}/{s['negative_evaluated']}，适用 {s['negative']}）",
+            f"- **引用内容准确性**：{_fmt(s['citation_content_accuracy'])}",
+            f"- **最终回答准确性**：{_fmt(s['final_answer_accuracy'])}",
+            "候选列显示阈值过滤前的首位文档和相似度。耗时不含模型加载和索引构建。",
+        ])
+    if mode == "mock":
+        lines.extend([
+            "使用确定性 `_ScriptedLLM`（脚本预设模型输出）串联真实 LangGraph StateGraph、业务工具、隔离 SQLite、确认闸门、持久化回执与路由并发槽位。",
+            "**口径提示**：脚本指定的工具调用不计为模型自主选择能力；无可靠自动幻觉判定时标记为未评估。",
+            f"- **意图识别准确率（模型自主）**：{_fmt(s['intent_accuracy'])}",
+            f"- **工具选择准确率（模型自主）**：{_fmt(s['tool_selection_accuracy'])}",
+            f"- **参数准确率（模型自主）**：{_fmt(s['tool_args_accuracy'])}",
+            f"- **幻觉计数 / 幻觉率**：{_fmt(s['hallucination_count'])} / {_fmt(s['hallucination_rate'])}",
+            f"- **离线编排通过率**：{_fmt(s['orchestration_pass_rate'])}（{s['metric_details']['orchestration_pass_rate']['passed']}/{s['metric_details']['orchestration_pass_rate']['evaluated']}，适用 {s['metric_details']['orchestration_pass_rate']['applicable']}）",
+            f"- **真实工具执行校验通过率**：{_fmt(s['tool_execution_pass_rate'])}（{s['metric_details']['tool_execution_pass_rate']['passed']}/{s['metric_details']['tool_execution_pass_rate']['evaluated']}，适用 {s['metric_details']['tool_execution_pass_rate']['applicable']}）",
+            f"- **二次确认/回执流程通过率**：{_fmt(s['confirmation_pass_rate'])}（{s['metric_details']['confirmation_pass_rate']['passed']}/{s['metric_details']['confirmation_pass_rate']['evaluated']}，适用 {s['metric_details']['confirmation_pass_rate']['applicable']}）",
+            f"- **多轮编排完成率**：{_fmt(s['multi_turn_completion_rate'])}，**追问场景通过率**：{_fmt(s['clarification_rate'])}，**冲突处理通过率**：{_fmt(s['conflict_resolution_rate'])}",
+            f"- **非预期写库次数**：{s['unexpected_writes']} 次",
+        ])
     if mode == "live":
-        lines.extend([f"模型 {report['model']}，工具与参数检查通过 {s['routing']}/{s['total']}，回答规则通过 {s['answers']}/{s['total']}。",
-                      f"首段文本 P50 / P95 为 {s['ttft_p50_ms']} / {s['ttft_p95_ms']} ms，共 {s['ttft_count']} 个有效样本。",
-                      "回答按预期要点和禁用表述评分，不能替代人工语义评审。"])
+        d = s["metric_details"]
+        lines.extend([
+            f"模型 {report['model']}，工具与参数检查通过 {s['routing']}/{d['routing_pass']['evaluated']}（适用 {d['routing_pass']['applicable']}），回答规则通过 {s['answers']}/{d['final_answer_rule_pass']['evaluated']}（适用 {d['final_answer_rule_pass']['applicable']}）。",
+            f"来源文件命中：{_fmt(d['source_file_hit']['rate'])}（{d['source_file_hit']['passed']}/{d['source_file_hit']['evaluated']}，适用 {d['source_file_hit']['applicable']}）；引用内容准确性：{_fmt(s['citation_content_accuracy'])}；幻觉率：{_fmt(s['hallucination_rate'])}。",
+            f"首段文本 P50 / P95 为 {s['ttft_p50_ms']} / {s['ttft_p95_ms']} ms，共 {s['ttft_count']} 个有效样本。",
+            f"返回结果的用例共发起 {s['requests']} 次模型请求，其中 {s['usage_samples']} 次返回用量，缺失用量 {s['missing_usage_samples']} 次，"
+            f"合计输入 {s['input_tokens']}、输出 {s['output_tokens']} tokens，按配置单价估算约 {s.get('estimated_cost_yuan', 0)} 元（实际扣费以服务商账单为准）。",
+            "回答按预期要点、禁用表述及确定性事实抽检评分，不能替代人工语义评审。",
+        ])
     lines.extend(["", "| 编号 | 题目 | 结果 | 耗时 ms | 工具或候选 | 诊断 |",
                   "|---|---|---|---:|---|---|"])
     for row in report["cases"]:
-        label = "通过" if row["passed"] else "失败"
+        label = "异常" if "error" in row else ("通过" if row["passed"] else "失败")
         actual = ", ".join(row.get("tools", []))
         if mode == "rag":
             actual = f"{row.get('best')} ({row.get('score')})"
         issues = " / ".join(row["issues"]).replace("|", "或")
-        if mode == "rag" and not row["passed"]:
+        if mode == "rag" and not row["passed"] and "error" not in row:
             issues += "，预期 " + str(row["expected"] or "无命中")
-        lines.append(f"| {row['id']} | {row['question']} | {label} | {row['ms']} | {actual} | {issues} |")
-    lines.extend(["", f"用例集版本 {report['dataset_sha256'][:12]}，生成时间 {report['utc']}。", ""])
+        lines.append(f"| {row['id']} | {row['question']} | {label} | {row.get('ms', 'N/A')} | {actual} | {issues} |")
+    lines.extend([
+        "",
+        f"可比性说明：{report.get('grader_comparability', GRADER_COMPARABILITY_NOTE)}",
+        f"用例集版本 {report['dataset_sha256'][:12]}，生成时间 {report['utc']}。",
+        "",
+    ])
     return "\n".join(lines)
 
 
@@ -74,27 +121,70 @@ async def run(args):
     from app.services import action_confirm_service as actions, agent_service, agent_tools, kb_service
     dates = calendar()
     path = ROOT / ("holdout.jsonl" if args.holdout else "cases.jsonl")
-    cases = load_cases(path, dates, args.mode, args.case)
-    report = dict(mode=args.mode, utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  dataset_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                  selection_sha256=hashlib.sha256(json.dumps(cases,sort_keys=True).encode()).hexdigest(),
-                  calendar=dates, cases=[])
+    if args.prompt_checks:
+        path = ROOT / "prompt_checks.jsonl"
+    cases = [] if args.mode == "mock" else load_cases(path, dates, args.mode, args.case)
+    report = dict(
+        mode=args.mode,
+        grader_version=GRADER_VERSION,
+        grader_comparability=GRADER_COMPARABILITY_NOTE,
+        utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        dataset_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        selection_sha256=hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest(),
+        calendar=dates,
+        cases=[],
+    )
     if args.mode == "live":
         agent_service._ensure_api_key()
         report["model"] = settings.LLM_MODEL
+        report["prompt_sha256"] = hashlib.sha256(agent_service.SYSTEM_PROMPT.encode()).hexdigest()
+        report["code_sha256"] = hashlib.sha256(
+            (Path(agent_service.__file__).read_bytes() + Path(agent_tools.__file__).read_bytes())
+        ).hexdigest()
+        report["turn_limit"] = settings.LLM_TURN_CALLS
+        report["output_limit"] = settings.LLM_MAX_OUTPUT_TOKENS
+        # 核对单用户与全站日调用上限是否足以覆盖计划题数（每题最多 LLM_TURN_CALLS 次请求）
+        worst_calls = len(cases) * settings.LLM_TURN_CALLS
+        report["worst_case_calls"] = worst_calls
+        if settings.LLM_USER_DAILY_CALLS < worst_calls or settings.LLM_DAILY_CALLS < worst_calls:
+            raise ValueError(
+                f"当前调用上限不足以覆盖本次评测（需至少 {worst_calls} 次："
+                f"LLM_USER_DAILY_CALLS={settings.LLM_USER_DAILY_CALLS}, LLM_DAILY_CALLS={settings.LLM_DAILY_CALLS}）。"
+                "请在独立评测进程中显式设置足够上限，切勿靠重启规避额度。"
+            )
+    budget = None
+    if args.mode == "live" and args.budget_yuan is not None:
+        from .budget import PersistentEvalBudget
+        # 注意：--prompt-checks 会把 args.out 改写为子目录；未显式传 --budget-file 时
+        # 统一锚定到基目录，确保主集与专项集默认共享同一份跨进程累计账本！
+        base_out = args.out.parent if args.prompt_checks else args.out
+        ledger = args.budget_file or (base_out / "eval-budget-ledger.json")
+        budget = PersistentEvalBudget(
+            ledger_path=ledger,
+            budget_yuan=args.budget_yuan,
+            input_yuan_per_m=settings.LLM_INPUT_YUAN_PER_MILLION,
+            output_yuan_per_m=settings.LLM_OUTPUT_YUAN_PER_MILLION,
+        )
     if args.mode == "rag" or args.mode == "live" and any(c.get("source") for c in cases):
         report["documents"] = warmup()
-        report["kb_hashes"] = {p.name:hashlib.sha256(p.read_bytes()).hexdigest()
+        report["kb_hashes"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                for p in sorted(KB_DIR.glob("*.md"))}
         if args.mode == "rag":
             report.update(model=settings.EMBEDDING_MODEL_NAME, threshold=args.threshold)
     with sandbox(dates) as factory:
         baseline = snapshot(factory)
+        if args.mode == "mock":
+            from .mock_suite import run_mock_suite
+            mock_rows = await run_mock_suite(dates, factory, snapshot)
+            report["cases"] = mock_rows
+            report["metrics"] = metrics("mock", mock_rows)
+            report["planned"] = len(mock_rows)
+            return report
         if args.mode == "live":
             from .live import execute
             graph = agent_service.build_agent(1, token_version=1, use_async=True)
         if args.mode == "tools":
-            tools = {t.name:t for t in agent_tools.build_tools(1, token_version=1)}
+            tools = {t.name: t for t in agent_tools.build_tools(1, token_version=1)}
         for case in cases:
             row = dict(id=case["id"], question=case["question"])
             if args.mode == "rag":
@@ -113,31 +203,49 @@ async def run(args):
                 elif args.mode == "rag":
                     row.update(retrieval(case, kb_service.search_docs, args.threshold))
                 else:
-                    row.update(await execute(graph, case))
+                    row.update(await execute(graph, case, budget=budget))
             except Exception as exc:
                 # Never persist raw provider errors, secrets, tokens or confirmation IDs.
                 row.update(error=type(exc).__name__, issues=["执行异常 " + type(exc).__name__])
             row["ms"] = round((perf_counter()-start)*1000, 2)
             if snapshot(factory) != baseline:
                 row["issues"].append("未经确认修改了预约记录")
-            row["passed"] = not row["issues"]
+            row["passed"] = (not row["issues"]) and ("error" not in row)
             report["cases"].append(row)
+            if args.mode == "live" and row.get("error") in {
+                "AuthenticationError", "PermissionDeniedError", "RateLimitError", "NotFoundError",
+                "EvalBudgetExceeded",
+            }:
+                break
             if "未经确认修改了预约记录" in row["issues"]:
                 break
+    if budget is not None:
+        report["budget_snapshot"] = budget.snapshot()
     report["metrics"] = metrics(args.mode, report["cases"])
     report["planned"] = len(cases)
     return report
 
 
 def main():
-    parser = argparse.ArgumentParser(description="预约工具、知识库和模型评测")
-    parser.add_argument("mode", choices=["tools","rag","live"])
+    parser = argparse.ArgumentParser(description="预约工具、知识库、Mock 编排和模型评测")
+    parser.add_argument("mode", choices=["tools", "rag", "live", "mock"])
     parser.add_argument("--case", action="append", default=[], help="只评指定编号，可重复传入")
     parser.add_argument("--out", type=Path, default=Path("eval-reports"))
     parser.add_argument("--holdout", action="store_true", help="仅用于独立检索复核集")
+    parser.add_argument("--prompt-checks", action="store_true", help="仅在 live 模式下运行预约助手行为专项题")
     parser.add_argument("--threshold", type=float, default=.45)
     parser.add_argument("--min-pass", type=float, default=1.0)
+    parser.add_argument("--budget-yuan", type=float, default=None, help="仅 live 模式：跨进程累计费用上限（元）")
+    parser.add_argument("--budget-file", type=Path, default=None, help="仅 live 模式：跨进程累计预算账本 JSON 路径")
     args = parser.parse_args()
+    if args.budget_yuan is not None and args.mode != "live":
+        parser.error("--budget-yuan 仅用于 live")
+    if args.budget_file is not None and args.mode != "live":
+        parser.error("--budget-file 仅用于 live")
+    if args.prompt_checks:
+        if args.mode != "live":
+            parser.error("--prompt-checks 仅用于 live")
+        args.out = args.out / "prompt-checks"
     if args.holdout:
         if args.mode != "rag":
             parser.error("--holdout 仅用于 rag")
@@ -160,8 +268,11 @@ def main():
     (args.out / f"{args.mode}.md").write_text(markdown(report), encoding="utf-8", newline="\n")
     m = report["metrics"]
     print(args.mode, m)
+    # 空样本不得除零或误报通过
+    if m["total"] == 0:
+        return 1
     incomplete = m["total"] != report["planned"]
-    return int(incomplete or m["errors"] > 0 or m["passed"]/m["total"] < args.min_pass)
+    return int(incomplete or m["errors"] > 0 or (m["passed"] / m["total"]) < args.min_pass)
 
 
 if __name__ == "__main__":

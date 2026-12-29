@@ -1,24 +1,64 @@
 r"""
 pytest 公共测试夹具与零依赖 ASGI 请求工具（backend/tests/conftest.py）
-运行方式（在 backend 目录下）：
-    .\.venv\Scripts\pytest.exe -v
+
+安全门禁说明：
+- 本地运行自动化测试时强制使用独立测试数据库 `lab_agent_test`（可通过 TEST_DATABASE_URL 覆盖），
+  严禁直接连接或污染真实业务库 `lab_agent`！
 """
 
 import asyncio
 import json
+import os
 from urllib.parse import urlencode
 
 import pytest
+from sqlalchemy.engine import make_url
 
-from app.database import Base, engine
-from app.main import app, ensure_schema_columns
+# 在导入 app.database 和 app.main 之前检查并安全隔离数据库目标（严禁在真实业务库 lab_agent 上跑测试！）
+_DEFAULT_TEST_DB_URL = "mysql+pymysql://root:123456@127.0.0.1:3306/lab_agent_test"
+_test_db_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL") or _DEFAULT_TEST_DB_URL
+_parsed_url = make_url(_test_db_url)
+if _parsed_url.database == "lab_agent" and os.environ.get("GITHUB_ACTIONS", "").lower() != "true":
+    raise RuntimeError(
+        "安全拦截：检测到测试连接指向真实业务数据库 'lab_agent'！"
+        "请改用独立测试库（如 lab_agent_test）或设置环境变量 TEST_DATABASE_URL。"
+    )
+# 在模块首次导入前注入隔离测试库，确保全局只有一个 engine 与 SessionLocal 实例
+# （避免密码脱敏导致字符串对比失真、重建第二个引擎使 event.listen 监听失效）
+os.environ["DATABASE_URL"] = _test_db_url
+
+from app import database as app_database  # noqa: E402
+from app.database import Base  # noqa: E402
+from app.main import app, ensure_schema_columns  # noqa: E402
+
+# 二次防御断言：即使 app.database 已被提前导入，也绝不允许在真实业务库 lab_agent 上运行测试
+if app_database.engine.url.database == "lab_agent" and os.environ.get("GITHUB_ACTIONS", "").lower() != "true":
+    raise RuntimeError(
+        "安全拦截：app.database.engine 已指向真实业务数据库 'lab_agent'，已终止测试！"
+    )
+
+engine = app_database.engine
 
 
 @pytest.fixture(scope="session", autouse=True)
 def ensure_db_schema():
-    """测试会话启动前确保所有表与新增列（如 users.token_version）已在真实 MySQL 中就绪。"""
+    """测试会话启动前确保所有表与新增列/索引已在独立测试数据库中就绪，且默认测试账号存在。"""
     Base.metadata.create_all(bind=engine)
     ensure_schema_columns()
+    # 自动补齐默认演示账号与实验室/设备（幂等）
+    from init_admin import init_default_users
+    from init_demo_data import seed_labs_and_equipments
+
+    init_default_users()
+    seed_labs_and_equipments()
+
+
+@pytest.fixture(autouse=True)
+def isolated_auth_windows(monkeypatch):
+    """每个测试用例独立隔离认证限流内存窗口，避免跨用例触发 429。"""
+    from app.services import auth_limits
+
+    monkeypatch.setattr(auth_limits, "_windows", {})
 
 
 def asgi_request(

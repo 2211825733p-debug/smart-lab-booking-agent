@@ -11,24 +11,51 @@
   <el-card
     shadow="never"
     class="chat-card"
+    :data-session-id="activeSessionId"
     body-style="padding: 0; display: flex; flex-direction: column; height: 100%;"
   >
-    <!-- 顶部栏：标题 + Agent 流式标签 + 清空对话按钮 -->
+    <!-- 顶部栏：标题 + Agent 标签 + 多会话切换 + 配额徽章 + 操作按钮 -->
     <div class="chat-header">
       <div class="chat-header-left">
         <el-icon :size="20" color="#409eff"><ChatDotRound /></el-icon>
         <span class="chat-title">AI 智能实验室助手</span>
-        <el-tag size="small" type="success" effect="plain">{{ isDemoMode ? '演示模式 · 本地规则' : 'LangGraph Agent · SSE 流式' }}</el-tag>
+        <el-tag size="small" type="success" effect="plain">
+          {{ isDemoMode ? '演示模式 · 本地规则' : 'LangGraph Agent · SSE 流式' }}
+        </el-tag>
+        <el-tag v-if="quota" size="small" type="info" effect="plain">
+          今日剩余 {{ quota.remaining_today }}/{{ quota.daily_limit }} 次
+        </el-tag>
       </div>
-      <el-button
-        size="small"
-        plain
-        icon="Delete"
-        :disabled="messages.length === 0 || sending"
-        @click="handleClear"
-      >
-        清空对话
-      </el-button>
+      <div class="chat-header-actions">
+        <el-select
+          v-if="sessions.length > 0"
+          v-model="activeSessionId"
+          size="small"
+          style="width: 160px"
+          :disabled="sending"
+          @change="handleSwitchSession"
+        >
+          <el-option
+            v-for="sess in sessions"
+            :key="sess.id"
+            :label="sess.title"
+            :value="sess.id"
+          />
+        </el-select>
+        <el-button size="small" plain icon="Plus" :disabled="sending" @click="handleNewSession">
+          新对话
+        </el-button>
+        <AiUsage v-if="!isDemoMode && userInfo?.role === 'admin'" :embedded="true" />
+        <el-button
+          size="small"
+          plain
+          icon="Delete"
+          :disabled="messages.length === 0 || sending"
+          @click="handleClear"
+        >
+          清空对话
+        </el-button>
+      </div>
     </div>
 
     <!-- 中间可滚动消息区 -->
@@ -99,7 +126,7 @@
                   </el-icon>
                   <el-icon v-else color="#67c23a"><CircleCheckFilled /></el-icon>
                   <span>
-                    {{ msg.statusText || `已完成推理（共调用 ${msg.steps.length} 个工具）` }}
+                    {{ msg.statusText || `已完成 ${msg.steps.length} 个步骤` }}
                   </span>
                 </span>
                 <span v-if="msg.steps?.length" class="process-toggle">
@@ -116,7 +143,6 @@
                     </el-icon>
                     <el-icon v-else color="#67c23a"><Check /></el-icon>
                     <span class="step-label">{{ step.label }}</span>
-                    <span class="step-name">{{ step.name }}</span>
                   </div>
                   <div v-if="step.preview" class="step-preview">{{ step.preview }}</div>
                 </div>
@@ -136,6 +162,7 @@
               <div
                 v-for="action in msg.pendingActions"
                 :key="action.action_id"
+                :data-action-id="action.action_id"
                 class="confirm-card"
               >
                 <div class="confirm-card-header">
@@ -157,6 +184,8 @@
                     {{
                       action.status === 'confirmed'
                         ? '已确认执行'
+                        : action.status === 'unknown'
+                          ? '结果待核实'
                         : action.status === 'failed'
                           ? '执行失败'
                           : action.status === 'rejected'
@@ -184,9 +213,21 @@
                   </div>
                   <div v-if="action.resultMessage" class="confirm-result-msg">
                     {{ action.resultMessage }}
+                    <router-link
+                      v-if="action.status === 'confirmed'"
+                      :to="{ name: 'MyReservation' }"
+                      class="confirm-result-link"
+                    >
+                      查看我的预约 →
+                    </router-link>
                   </div>
                 </div>
 
+                <div v-if="action.status === 'unknown'" class="confirm-card-actions">
+                  <el-button v-if="!isDemoMode" size="small" :loading="action.submitting"
+                    @click="checkReceipt(action)">查询执行结果</el-button>
+                  <router-link :to="{ name: 'MyReservation' }">查看我的预约</router-link>
+                </div>
                 <div v-if="action.status === 'pending'" class="confirm-card-actions">
                   <el-button
                     type="primary"
@@ -241,7 +282,7 @@
       />
       <div class="chat-footer-actions">
         <span class="footer-tip"
-          >提示：支持实时 SSE 打字机输出、工具调用过程可视化与随时停止生成</span
+          >{{ tooLong(inputText.trim()) ? '已超过 4000 个字符，请缩短后发送' : 'Enter 发送，Shift + Enter 换行，每条最多 4000 个字符' }}</span
         >
         <div style="display: flex; gap: 8px">
           <!-- 生成中显示红色「停止生成」按钮，点击立即通过 AbortController 断流 -->
@@ -252,7 +293,7 @@
             v-else
             type="primary"
             icon="Promotion"
-            :disabled="!inputText.trim()"
+            :disabled="!inputText.trim() || tooLong(inputText.trim())"
             @click="sendMessage()"
           >
             发送
@@ -265,15 +306,30 @@
 
 <script setup>
 const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
-import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { aiChatStreamApi, confirmAiActionApi, rejectAiActionApi } from '@/api/ai'
+import AiUsage from './AiUsage.vue'
+import {
+  chatPayload,
+  createEmptySession,
+  loadUserSessions,
+  needsReceipt,
+  saveUserSessions,
+  tooLong
+} from '@/utils/chatHistory'
+import {
+  aiChatStreamApi,
+  confirmAiActionApi,
+  getAiQuotaApi,
+  getAiReceiptApi,
+  rejectAiActionApi
+} from '@/api/ai'
 import { renderMarkdown } from '@/utils/markdown'
 import { useUser } from '@/utils/user'
 
 const { userInfo } = useUser()
 
-// 预设快捷提问：覆盖「对话式智能预约」「实时查库」「查我的预约」「RAG 规章制度」
+// 预设快捷提问：覆盖「查空档」「对话式智能预约」「实时查库」「查我的预约」「RAG 规章制度」
 const QUICK_PROMPTS = [
   '明天的物理实验室有哪些空闲时段？',
   '帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验',
@@ -282,7 +338,67 @@ const QUICK_PROMPTS = [
   '化学实验室周末开不开门？能不能带零食进去？'
 ]
 
-const messages = ref([])
+// 按当前登录用户 ID 加载隔离的多会话历史（切路由不丢失，退出登录自动清理）
+const initialState = loadUserSessions(userInfo.value?.id)
+const sessions = ref(initialState.sessions)
+const activeSessionId = ref(initialState.activeId)
+const activeSession = computed(
+  () => sessions.value.find((s) => s.id === activeSessionId.value) || sessions.value[0]
+)
+const messages = ref(activeSession.value?.messages || [])
+const quota = ref(null)
+
+/** 持久化当前用户的多会话历史 */
+function persistSessions() {
+  if (!activeSession.value) return
+  activeSession.value.messages = messages.value
+  activeSession.value.updatedAt = Date.now()
+  saveUserSessions(userInfo.value?.id, sessions.value, activeSessionId.value)
+}
+
+/** 查询当前用户本人的今日调用配额 */
+async function refreshQuota() {
+  try {
+    const res = await getAiQuotaApi()
+    quota.value = res?.data || null
+  } catch {
+    // 忽略配额读取失败，不阻塞聊天主流程
+  }
+}
+
+/** 新建空白会话 */
+function handleNewSession() {
+  if (sending.value) return
+  persistSessions()
+  const fresh = createEmptySession(`新对话 ${sessions.value.length + 1}`)
+  sessions.value.unshift(fresh)
+  if (sessions.value.length > 10) sessions.value.pop()
+  activeSessionId.value = fresh.id
+  messages.value = fresh.messages
+  persistSessions()
+}
+
+/** 切换历史会话 */
+function handleSwitchSession(targetId) {
+  const target = sessions.value.find((s) => s.id === targetId)
+  if (!target) return
+  activeSessionId.value = target.id
+  messages.value = target.messages
+  persistSessions()
+  scrollToBottom()
+}
+
+// 用户切换时重新加载对应账号的隔离会话，杜绝串号
+watch(
+  () => userInfo.value?.id,
+  (newId) => {
+    const next = loadUserSessions(newId)
+    sessions.value = next.sessions
+    activeSessionId.value = next.activeId
+    messages.value = next.sessions.find((s) => s.id === next.activeId)?.messages || []
+  }
+)
+
 const now = ref(Date.now())
 
 function expireIfNeeded(action) {
@@ -290,6 +406,8 @@ function expireIfNeeded(action) {
   if (action.deadline > Date.now()) return false
   action.status = 'expired'
   action.resultMessage = '确认单已过期，请重新生成。'
+  // 过期态即时持久化，避免页面刷新前短暂显示不一致
+  persistSessions()
   return true
 }
 
@@ -352,22 +470,28 @@ const sendMessage = async (presetText) => {
   const text = (typeof presetText === 'string' ? presetText : inputText.value).trim()
   if (!text) return
 
-  // 1. 先组装发往后端的干净多轮上下文：剔除错误/空消息，并裁剪到最近 19 条 + 当前提问 <= 20 条，
-  //    与后端滑动窗口对齐，彻底避免聊超 25 轮触发 ChatRequest max_length=50 的 422 报错！
-  const historyPayload = messages.value
-    .filter((m) => !m.isError && m.content?.trim() && (m.role === 'user' || m.role === 'assistant'))
-    .map((m) => ({
-      role: m.role,
-      content: m.content
-    }))
-    .slice(-19)
-  historyPayload.push({ role: 'user', content: text })
+  if (tooLong(text)) {
+    ElMessage.warning('每条消息最多 4000 个字符，请缩短后发送。')
+    return
+  }
+  const historyPayload = chatPayload(messages.value, text)
+  sending.value = true
+  const controller = new AbortController()
+  activeAbortController = controller
 
-  // 2. 立即把用户气泡与一个空的流式助手占位气泡渲染进列表
+  // 2. 立即把用户气泡与一个空的流式助手占位气泡渲染进列表，并更新默认会话标题
+  if (
+    activeSession.value &&
+    messages.value.length === 0 &&
+    activeSession.value.title.startsWith('新对话')
+  ) {
+    activeSession.value.title = text.slice(0, 12) + (text.length > 12 ? '…' : '')
+  }
   messages.value.push({
     role: 'user',
     content: text
   })
+  persistSessions()
   if (typeof presetText !== 'string') {
     inputText.value = ''
   }
@@ -385,22 +509,18 @@ const sendMessage = async (presetText) => {
     stopped: false
   })
   messages.value.push(assistantMsg)
-  await scrollToBottom()
-
-  sending.value = true
-  activeAbortController = new AbortController()
-
   try {
+    await scrollToBottom()
     await aiChatStreamApi(historyPayload, {
-      signal: activeAbortController.signal,
+      signal: controller.signal,
       onEvent: (evt) => {
         if (evt.type === 'status') {
           assistantMsg.statusText = evt.message || '正在思考...'
         } else if (evt.type === 'tool_start') {
-          assistantMsg.statusText = `正在执行：${evt.label || evt.name}...`
+          assistantMsg.statusText = `正在处理：${evt.label || '预约信息'}...`
           assistantMsg.steps.push({
             name: evt.name,
-            label: evt.label || evt.name,
+            label: evt.label || '查询预约信息',
             status: 'running',
             preview: ''
           })
@@ -413,7 +533,7 @@ const sendMessage = async (presetText) => {
             targetStep.status = 'done'
             targetStep.preview = evt.preview || ''
           }
-          assistantMsg.statusText = '工具执行完成，正在整理回复...'
+          assistantMsg.statusText = '正在整理回复...'
         } else if (evt.type === 'action_confirm') {
           // 收到服务端下发的待确认草案卡片：必须由用户点击按钮才触发真实写库！
           now.value = Date.now()
@@ -441,6 +561,7 @@ const sendMessage = async (presetText) => {
             assistantMsg.stepsExpanded = false
           }
         } else if (evt.type === 'error') {
+          assistantMsg.isError = true
           assistantMsg.statusText = ''
           assistantMsg.streaming = false
           if (!assistantMsg.content) {
@@ -454,6 +575,7 @@ const sendMessage = async (presetText) => {
       }
     })
   } catch (err) {
+    assistantMsg.isError = true
     if (err?.name === 'AbortError') {
       // 用户主动点击「停止生成」：保留已吐出的文字并标注已停止
       assistantMsg.stopped = true
@@ -475,13 +597,35 @@ const sendMessage = async (presetText) => {
     assistantMsg.streaming = false
     sending.value = false
     activeAbortController = null
+    persistSessions()
+    refreshQuota()
     await scrollToBottom()
   }
 }
 
-/**
- * 点击确认卡片中的「确认执行」：调用后端一次性 Nonce 鉴权接口真正提交/取消预约
- */
+// 请求结果未知时仅查回执，不能自动重发写请求。
+async function checkReceipt(action) {
+  action.status = 'unknown'
+  action.resultMessage = '暂未确认执行结果，请先核对我的预约，避免重复提交。'
+  // 立即保存「结果待核实」状态，确保刷新页面后仍保持待核实且不会退回 pending 或自动重发提交
+  persistSessions()
+  if (isDemoMode) return
+  action.submitting = true
+  try {
+    const { data } = await getAiReceiptApi(action.action_id)
+    if (data?.confirmed) {
+      action.status = 'confirmed'
+      action.resultMessage = data.message
+      persistSessions()
+    }
+  } catch {
+    // 离线或回执暂不可用时保留只读「查询执行结果」按钮
+    persistSessions()
+  } finally {
+    action.submitting = false
+  }
+}
+
 const handleConfirmAction = async (action) => {
   if (expireIfNeeded(action)) return
   action.submitting = true
@@ -489,11 +633,17 @@ const handleConfirmAction = async (action) => {
     const res = await confirmAiActionApi(action.action_id)
     action.status = 'confirmed'
     action.resultMessage = `✅ ${res.message || res.data?.message || '操作已执行成功'}`
+    persistSessions()
     ElMessage.success(res.message || '操作已确认执行')
   } catch (err) {
-    // 一次性 Nonce 在后端已被消费或失效，置为 failed 禁用按钮，提示用户让 AI 重新生成
+    if (needsReceipt(err)) {
+      await checkReceipt(action)
+      persistSessions()
+      return
+    }
     action.status = 'failed'
     action.resultMessage = `❌ ${err?.message || '确认执行失败，请让 AI 重新生成确认单'}`
+    persistSessions()
   } finally {
     action.submitting = false
   }
@@ -509,6 +659,7 @@ const handleRejectAction = async (action) => {
     await rejectAiActionApi(action.action_id)
     action.status = 'rejected'
     action.resultMessage = '已放弃该操作，数据库未做任何修改。'
+    persistSessions()
     ElMessage.info('已取消该操作草案')
   } catch (err) {
     // 即使网络抖动也捕获异常，防止控制台产生未处理的 Promise Rejection
@@ -529,6 +680,7 @@ const handleClear = async () => {
       cancelButtonText: '取消'
     })
     messages.value = []
+    persistSessions()
     ElMessage.success('对话已清空')
   } catch (err) {
     if (err !== 'cancel' && err !== 'close') {
@@ -537,8 +689,14 @@ const handleClear = async () => {
   }
 }
 
-// 离开页面时自动断开尚未结束的 SSE 连接，防止内存与后端连接泄漏
+onMounted(() => {
+  refreshQuota()
+  scrollToBottom()
+})
+
+// 离开页面时保存会话并断开尚未结束的 SSE 连接，防止内存与后端连接泄漏
 onBeforeUnmount(() => {
+  persistSessions()
   clearInterval(timer)
   handleStop()
 })
@@ -554,6 +712,8 @@ onBeforeUnmount(() => {
 
 .chat-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 14px 20px;
@@ -563,8 +723,25 @@ onBeforeUnmount(() => {
 
 .chat-header-left {
   display: flex;
+  flex-wrap: wrap;
+  margin-right: auto;
   align-items: center;
   gap: 8px;
+}
+
+.chat-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.confirm-result-link {
+  display: inline-block;
+  margin-left: 8px;
+  color: #409eff;
+  font-weight: 500;
+  text-decoration: none;
 }
 
 .chat-title {
@@ -746,12 +923,6 @@ onBeforeUnmount(() => {
 .step-label {
   color: #303133;
   font-weight: 500;
-}
-
-.step-name {
-  font-size: 11px;
-  color: #909399;
-  font-family: Consolas, Monaco, monospace;
 }
 
 .step-preview {

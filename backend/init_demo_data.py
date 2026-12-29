@@ -7,14 +7,26 @@ r"""
     .\.venv\Scripts\python.exe init_demo_data.py
 """
 
+import sys
+
+from app.config import settings
 from app.database import Base, SessionLocal, engine
-from app.models.equipment import Equipment
-from app.models.lab import Lab
-from app.models.user import User  # noqa: F401
+from app.models import AIReceipt, Equipment, Lab, Reservation, User  # noqa: F401
 
 
-def seed_labs_and_equipments() -> None:
+def _guard_non_prod(allow_prod: bool = False) -> None:
+    """生产环境默认拒绝自动播种演示实验室与设备数据，防止污染线上库。"""
+    env = (settings.APP_ENV or "").strip().lower()
+    if env in ("prod", "production") and not allow_prod:
+        raise RuntimeError(
+            "安全拦截：APP_ENV 为生产环境，拒绝自动写入演示实验室与设备数据！"
+            "（如确需在演练环境执行，请显式传入 --allow-prod）。"
+        )
+
+
+def seed_labs_and_equipments(*, allow_prod: bool = False) -> None:
     """自动建表并写入演示实验室与设备（已存在则跳过）。"""
+    _guard_non_prod(allow_prod=allow_prod)
     Base.metadata.create_all(bind=engine)
 
     labs_seed = [
@@ -96,4 +108,4 @@ def seed_labs_and_equipments() -> None:
 
 
 if __name__ == "__main__":
-    seed_labs_and_equipments()
+    seed_labs_and_equipments(allow_prod="--allow-prod" in sys.argv[1:])

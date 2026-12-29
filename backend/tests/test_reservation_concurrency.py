@@ -767,3 +767,221 @@ def test_expiry_boundary_vs_concurrent_approval_and_cancel(expiry_race_case):
         token=student_token,
     )
     assert new_booking["code"] == 200, new_booking
+
+
+def test_idempotency_key_deduplicates_five_concurrent_submits():
+    """同一用户携带相同 Idempotency-Key 并发提交 5 次（即使设备有 4 台），严格只落库 1 条。"""
+    token = login_and_get_token("student", "123456")
+    day = (date.today() + timedelta(days=2)).isoformat()
+    with SessionLocal() as db:
+        lab = Lab(name=f"幂等测试-{uuid4().hex}", open_time="08:00", close_time="21:00")
+        db.add(lab)
+        db.flush()
+        eq = Equipment(lab_id=lab.id, name="幂等GPU", quantity=4, status=1)
+        db.add(eq)
+        db.flush()
+        lab_id, eq_id = lab.id, eq.id
+        db.commit()
+
+    idem_key = f"idem-{uuid4().hex}"
+    barrier = threading.Barrier(5, timeout=10)
+
+    def submit(_):
+        barrier.wait()
+        from tests.conftest import asgi_raw_request
+        import json
+
+        # 使用自定义请求头发送 Idempotency-Key
+        from app.main import app
+        import asyncio
+        from urllib.parse import urlencode
+
+        body_bytes = json.dumps(
+            {
+                "lab_id": lab_id,
+                "equipment_id": eq_id,
+                "date": day,
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "remark": "幂等防重并发测试",
+            }
+        ).encode("utf-8")
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/reservation",
+            "raw_path": b"/api/reservation",
+            "query_string": urlencode({}).encode("ascii"),
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body_bytes)).encode("ascii")),
+                (b"authorization", f"Bearer {token}".encode("ascii")),
+                (b"idempotency-key", idem_key.encode("ascii")),
+            ],
+            "client": ("127.0.0.1", 50001),
+            "server": ("127.0.0.1", 8000),
+        }
+
+        async def run():
+            sent = False
+            chunks = []
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body_bytes, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(msg):
+                if msg["type"] == "http.response.body":
+                    chunks.append(msg.get("body", b""))
+
+            await app(scope, receive, send)
+            return json.loads(b"".join(chunks).decode("utf-8"))
+
+        return asyncio.run(run())
+
+    try:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            replies = list(pool.map(submit, range(5)))
+        assert all(r["code"] == 200 for r in replies), replies
+        ids = {r["data"]["id"] for r in replies}
+        assert len(ids) == 1, f"期望 5 次幂等提交返回同一预约 ID，实际：{ids}"
+        with SessionLocal() as db:
+            assert db.query(Reservation).filter_by(lab_id=lab_id).count() == 1
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(lab_id=lab_id).delete()
+            db.query(Equipment).filter_by(id=eq_id).delete()
+            db.query(Lab).filter_by(id=lab_id).delete()
+            db.commit()
+
+
+def test_audit_reservation_checks_lab_eq_status_capacity_and_saves_remark():
+    """验证管理员审核锁内复核设备迁移/维修/容量与保存拒绝原因 audit_remark。"""
+    student_token = login_and_get_token("student", "123456")
+    admin_token = login_and_get_token("admin", "admin123")
+    day = (date.today() + timedelta(days=3)).isoformat()
+    with SessionLocal() as db:
+        lab = Lab(name=f"审核复核-{uuid4().hex}", open_time="08:00", close_time="21:00")
+        other_lab = Lab(name=f"审核迁入-{uuid4().hex}", open_time="08:00", close_time="21:00")
+        db.add_all([lab, other_lab])
+        db.flush()
+        eq = Equipment(lab_id=lab.id, name="审核测试设备", quantity=2, status=1)
+        db.add(eq)
+        db.flush()
+        lab_id, other_id, eq_id = lab.id, other_lab.id, eq.id
+        db.commit()
+
+    try:
+        _, _, r1 = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab_id, "equipment_id": eq_id, "date": day, "start_time": "09:00", "end_time": "10:00"},
+            token=student_token,
+        )
+        _, _, r2 = asgi_request(
+            "POST",
+            "/api/reservation",
+            {"lab_id": lab_id, "equipment_id": eq_id, "date": day, "start_time": "09:00", "end_time": "10:00"},
+            token=admin_token,
+        )
+        assert r1["code"] == 200 and r2["code"] == 200
+        rid1, rid2 = r1["data"]["id"], r2["data"]["id"]
+
+        # 模拟历史异常：设备被改到其他实验室后，审批通过必须被拦下
+        with SessionLocal() as db:
+            db.get(Equipment, eq_id).lab_id = other_id
+            db.commit()
+        _, _, moved_audit = asgi_request(
+            "PUT", f"/api/reservation/{rid1}/audit", {"status": 1}, token=admin_token
+        )
+        assert moved_audit["code"] == 400 and "迁移" in moved_audit["message"]
+
+        # 迁回并模拟超额预约（数量缩至 1 台后，已有 2 笔待审核），审批第 1 笔应拦截超限
+        with SessionLocal() as db:
+            target_eq = db.get(Equipment, eq_id)
+            target_eq.lab_id = lab_id
+            target_eq.quantity = 1
+            db.commit()
+        _, _, cap_audit = asgi_request(
+            "PUT", f"/api/reservation/{rid1}/audit", {"status": 1}, token=admin_token
+        )
+        assert cap_audit["code"] == 400 and "上限" in cap_audit["message"]
+
+        # 拒绝并填写 audit_remark，随后再审第 2 笔即可成功通过
+        _, _, reject_res = asgi_request(
+            "PUT",
+            f"/api/reservation/{rid1}/audit",
+            {"status": 2, "audit_remark": "优先保障毕业设计"},
+            token=admin_token,
+        )
+        assert reject_res["code"] == 200
+        assert reject_res["data"]["audit_remark"] == "优先保障毕业设计"
+
+        _, _, approve_res = asgi_request(
+            "PUT", f"/api/reservation/{rid2}/audit", {"status": 1}, token=admin_token
+        )
+        assert approve_res["code"] == 200 and approve_res["data"]["status"] == 1
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(lab_id=lab_id).delete()
+            db.query(Equipment).filter_by(id=eq_id).delete()
+            db.query(Lab).filter(Lab.id.in_([lab_id, other_id])).delete()
+            db.commit()
+
+
+def test_manual_and_ai_confirmation_race_for_last_unit():
+    """普通表单预约与 AI 确认卡片并发争抢最后 1 台设备时，严格 1 笔成功 1 笔冲突。"""
+    import json
+    from app.services import agent_tools
+
+    student_token = login_and_get_token("student", "123456")
+    day = (date.today() + timedelta(days=4)).isoformat()
+    with SessionLocal() as db:
+        student = db.query(User).filter_by(username="student").one()
+        lab = Lab(name=f"AI表单并发-{uuid4().hex}", open_time="08:00", close_time="21:00")
+        db.add(lab)
+        db.flush()
+        eq = Equipment(lab_id=lab.id, name="最后一台示波器", quantity=1, status=1)
+        db.add(eq)
+        db.flush()
+        lab_id, eq_id, stu_id, stu_tv = lab.id, eq.id, student.id, student.token_version
+        db.commit()
+
+    payload = {
+        "lab_id": lab_id,
+        "equipment_id": eq_id,
+        "date": day,
+        "start_time": "14:00",
+        "end_time": "15:00",
+    }
+    tools = {t.name: t for t in agent_tools.build_tools(stu_id, token_version=stu_tv)}
+    draft = json.loads(tools["prepare_lab_reservation"].invoke(payload))
+    assert draft["requires_confirmation"] is True
+    confirm_url = f"/api/ai/actions/{draft['action_id']}/confirm"
+
+    barrier = threading.Barrier(2, timeout=10)
+
+    def race(path, body):
+        barrier.wait()
+        return asgi_request("POST", path, body, token=student_token)[2]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_manual = pool.submit(race, "/api/reservation", payload)
+            f_ai = pool.submit(race, confirm_url, None)
+            codes = sorted([f_manual.result(timeout=15)["code"], f_ai.result(timeout=15)["code"]])
+        assert codes == [200, 400], codes
+        with SessionLocal() as db:
+            assert db.query(Reservation).filter_by(lab_id=lab_id).count() == 1
+    finally:
+        with SessionLocal() as db:
+            db.query(Reservation).filter_by(lab_id=lab_id).delete()
+            db.query(Equipment).filter_by(id=eq_id).delete()
+            db.query(Lab).filter_by(id=lab_id).delete()
+            db.commit()

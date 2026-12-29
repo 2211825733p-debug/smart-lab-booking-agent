@@ -42,13 +42,29 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # 开启 VITE_DEMO_MODE 并配置仓库子路径，构建可在纯静态托管中完整交互的演示产物
+      # 开启 VITE_DEMO_MODE 并配置仓库子路径，仅构建一次并在同一份产物上执行 E2E 验证
       - name: Build static demo bundle for GitHub Pages
         working-directory: frontend
         env:
           VITE_DEMO_MODE: "true"
           VITE_BASE_PATH: "/smart-lab-booking-agent/"
         run: npm run build
+
+      - name: Install Chromium for Playwright
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/pw-browsers
+        run: npx playwright install --with-deps chromium
+
+      # E2E_SKIP_BUILD=1 确保测试过的 frontend/dist 与随后上传部署的完全是同一份产物；失败则阻止发布
+      - name: Verify built demo bundle with Playwright E2E
+        working-directory: frontend
+        env:
+          E2E_SKIP_BUILD: "1"
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/pw-browsers
+          PLAYWRIGHT_CHANNEL: ""
+          VITE_BASE_PATH: "/smart-lab-booking-agent/"
+        run: npm run test:e2e:demo
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

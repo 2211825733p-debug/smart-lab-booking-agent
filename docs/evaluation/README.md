@@ -1,6 +1,6 @@
 # 智能实验室预约系统 · AI 评测
 
-本轮共 53 个不同场景，50 个可在本地复核，另有 3 个专用于模型的追问和多轮对话场景。以下数字仅适用于给定样本和环境。对话模型尚未跑分。
+原评测集共 53 个不同场景，50 个可在本地复核，另有 3 个专用于模型的追问和多轮对话场景。以下数字仅适用于给定样本和环境。对话模型已使用 DeepSeek Flash 单独实测，见下方记录。
 
 | 检查项 | 实测 | P50 | P95 |
 |---|---:|---:|---:|
@@ -30,13 +30,58 @@ python -m evals tools --case T08 --case T18
 
 工具模式直接传入固定参数，检查结构化结果、确认卡和预约数据是否保持不变。检索模式检查首位和前两位来源，以及无关问题过滤。独立复核题位于 backend/evals/holdout.jsonl。普通题位于 backend/evals/cases.jsonl。题目中的日期按运行日生成，周六与下周一固定相邻，避免历史日期失效。
 
+## 离线编排评测（Mock · Grader v2.0.0）
+
+`python -m evals mock` 使用确定性 `_ScriptedLLM`（脚本预设模型输出）串联真实 LangGraph `StateGraph`、8 个业务工具、隔离 SQLite、二次确认闸门、`AIReceipt` 回执及真实 `/api/ai/chat` 路由并发槽位。
+
+**口径纠正说明（v2.0.0）**：
+- 旧版评分器曾给离线 Mock 设置默认 `intent_ok=True`、`routing_ok=True`、`args_ok=True`、`hallucinated=False`，并把脚本预设的工具调用误计为模型自主选择能力，导致即使失败或异常也可能虚报 `1.0` / `0` 幻觉。旧版 Mock 准确率与幻觉计数已作废，**不可与 v2.0.0 直接对比**。
+- v2.0.0 起，脚本预设输出的 `intent_accuracy`、`tool_selection_accuracy`、`tool_args_accuracy` 及缺少自动判定器的 `hallucination_count` / `hallucination_rate` 统一输出 `null`（Markdown 显示为 `N/A（未评估）`）；报告单独统计实际评估数、适用总数与跳过/异常数。
+- 检索模式（`rag`）显式拆分**来源文件命中（Hit@1 / Hit@2 / MRR）**、**引用正文准确性（`N/A / 未评估`）**与**最终回答准确性（`N/A / 未评估`）**，避免将文件名命中等同于回答正确。
+
 ## 对话模型评测
+
+[2026-12-24 评测与修正记录](flash/2026-12-24/README.md)覆盖原 39 题和新增的 8 道专项题。原题通过 35/39，采用首次规则对同一批新回答评分为 34/39。专项通过 7/8。后续两轮只复测了部分场景，原始分数保留，不能代表 `v0.3.0` 最新代码或新提示词的实测成绩。
+
+### 首次测试与复测
+
+2026-12-13，使用 `deepseek-flash` 非思考模式。测试只使用合成预约和项目规章。每次生成上限 512 tokens，每题最多 4 次模型请求，关闭 SDK 自动重试。
+
+| 实测 | 工具及参数 | 回答规则 | 综合通过 | 首段文本 P50 | 模型调用 |
+|---|---:|---:|---:|---:|---:|
+| [首次全量](flash/live.md) | 32/39 | 35/39 | 29/39 | 1.42 秒 | 89 |
+| [修改提示后定向复测](flash/recheck/live.md) | 14/14 | 11/14 | 11/14 | 1.45 秒 | 28 |
+
+首轮 T12 等明确要求预约的问题仅查了空档，未生成确认卡。提示词已区分制度咨询、空档查询和生成草案。复测包含原来失败的 10 题，以及只查询、信息不足、暂不操作和多轮预约 4 题。没有重复运行其他 25 题，不能据此推算修改后的全量通过率。
+
+另对 T13、R10、R12 做了 6 次模型调用并查看新回答。T13 正确说明设备已被全部预约，并给出三个备选。R10、R12 解释规则时引用了「已取消」状态，触发了原评分器的误报。随后补充同义词和状态引用测试。原报告保留原分数和用例哈希，未按新规则重算。抽查仅核对核心业务结论。
+
+另一次真实 SSE 预约联调共发起 3 次模型请求，收到一张确认卡，点击前数据库未变。测试临时将每分钟上限调至 1，紧接着向普通聊天接口发请求，得到 HTTP 429，模型调用数未增加。
+
+### 预约助手专项检查
+
+[当前提示词](../../backend/app/services/booking_prompt.py) 与 [8 道专项题](../../backend/evals/prompt_checks.jsonl) 配套。专项题与原 39 题分别计分，不改变原题的基线。它们覆盖断网后的重试、只咨询空档、不承诺短信提醒、规章出处、沿用条件并修改时间、相对日期换算顺序、忽略简介中夹带的操作要求和信息不全时追问。评分额外检查正文是否出现工具名、内部字段或原始 JSON。正则检查无法覆盖所有自然语言表达，仍需复核误判。
+
+[专项实测](flash/2026-12-24/prompt-checks/live.md)中 8 题的工具选择均正确。断网重试题在[调整答复格式后](flash/2026-12-24/final/prompt-checks/live.md)通过。离线测试另行验证工具行为、输出摘要和评分逻辑。
+
+### 复现与额度
+
+评测进程强制使用独立的内存计数器，默认每人每天 60 次的应用设置也会影响单次评测。首轮临时将评测进程的单人和全局上限都设为 100，复测均设为 34。进程结束后这些临时配置失效。不要在提供网站服务的进程中放宽额度。
 
 只有 live 模式会请求配置的模型服务，可能产生 API 费用。使用项目已有的 LLM_API_KEY、LLM_BASE_URL 和 LLM_MODEL。先选一道题验证连接，再决定是否跑全部 39 道。每题有 120 秒超时，可能多次调用模型。完整模式包括 24 道工具题、12 道知识题和 3 道追问及多轮题。无关检索过滤题只在检索模式计分。
 
+仅在获得授权、核准模型价格和总预算后运行。为同一轮所有进程提供完全相同的预算账本路径，重试时复用原账本。计费估算以服务商账单为准。每一步成功后再继续下一步。
+
 ```powershell
-python -m evals live --case T09 --out eval-reports/smoke
-python -m evals live --out eval-reports/full
+if (!$env:EVAL_BUDGET_YUAN -or !$env:EVAL_LEDGER_PATH) { throw "缺少授权预算或共享账本的绝对路径" }
+$cap = $env:EVAL_BUDGET_YUAN
+$ledger = $env:EVAL_LEDGER_PATH
+if (![System.IO.Path]::IsPathFullyQualified($ledger)) { throw "需要绝对路径" }
+python -m evals live --case T09 --budget-yuan $cap --budget-file $ledger --out eval-reports/smoke
+if ($LASTEXITCODE) { throw "试跑未通过" }
+python -m evals live --budget-yuan $cap --budget-file $ledger --out eval-reports/full
+if ($LASTEXITCODE) { throw "完整集未通过，检查账本及错误后再继续" }
+python -m evals live --prompt-checks --budget-yuan $cap --budget-file $ledger --out eval-reports/booking
 ```
 
 - 模型通过项目 LangGraph 流程自行选择工具。检查必需工具、关键参数、工具返回证据和多余写操作。重复生成确认卡、未确认就宣称提交均会扣分。

@@ -29,9 +29,10 @@ def get_lab_page_list(
     page_size: int = 10,
     keywords: str | None = None,
     status: int | None = None,
+    min_capacity: int | None = None,
 ) -> PageResponse:
     """
-    分页查询实验室列表，支持按「名称 / 位置」模糊搜索及按「开放状态」筛选。
+    分页查询实验室列表，支持按「名称 / 位置 / 简介」模糊搜索、按「开放状态」与「最低容纳人数」筛选。
     避坑：判断状态筛选必须写 `if status is not None:`！
     如果写成 `if status:`，当筛选 status=0（已关闭）时会因为 bool(0) 为 False 导致条件失效！
     """
@@ -43,11 +44,15 @@ def get_lab_page_list(
             or_(
                 Lab.name.ilike(f"%{kw}%"),
                 Lab.location.ilike(f"%{kw}%"),
+                Lab.description.ilike(f"%{kw}%"),
             )
         )
 
     if status is not None:
         query = query.filter(Lab.status == status)
+
+    if min_capacity is not None:
+        query = query.filter(Lab.capacity >= min_capacity)
 
     total = query.count()
     items = (

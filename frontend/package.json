@@ -1,12 +1,15 @@
 {
   "name": "frontend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "test": "node --test test/*.test.js",
+    "test:e2e": "playwright test",
+    "test:e2e:demo": "node scripts/run-e2e-demo.mjs",
+    "test:e2e:fullstack": "node scripts/run-e2e-fullstack.mjs",
     "preview": "vite preview",
     "format": "prettier --write --experimental-cli src/"
   },
@@ -20,6 +23,7 @@
     "vue-router": "^5.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@vitejs/plugin-vue": "^6.0.8",
     "prettier": "3.9.6",
     "vite": "^8.2.2",

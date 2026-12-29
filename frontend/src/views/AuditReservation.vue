@@ -70,9 +70,15 @@
           <template #default="{ row }"> {{ row.start_time }} ~ {{ row.end_time }} </template>
         </el-table-column>
 
-        <el-table-column prop="remark" label="用途备注" min-width="140" show-overflow-tooltip>
+        <el-table-column prop="remark" label="用途备注" min-width="130" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.remark || '—' }}
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="audit_remark" label="审核备注" min-width="130" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.audit_remark || '—' }}
           </template>
         </el-table-column>
 
@@ -105,6 +111,13 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <!-- 空状态引导 -->
+      <el-empty
+        v-if="!loading && tableData.length === 0"
+        description="当前筛选条件下暂无预约记录"
+        style="margin-top: 12px"
+      />
 
       <!-- 分页 -->
       <div style="display: flex; justify-content: flex-end; margin-top: 16px">
@@ -216,16 +229,32 @@ const handleAudit = async (row, targetStatus) => {
   const actionText = targetStatus === 1 ? '通过' : '拒绝'
   const targetName = row.equipment_name ? `${row.lab_name} - ${row.equipment_name}` : row.lab_name
   try {
-    await ElMessageBox.confirm(
-      `确认【${actionText}】「${row.user_name || '该用户'}」预约「${targetName}」（${row.date} ${row.start_time}~${row.end_time}）的申请吗？`,
-      `预约审核 - ${actionText}`,
-      {
-        type: targetStatus === 1 ? 'success' : 'warning',
-        confirmButtonText: `确认${actionText}`,
-        cancelButtonText: '取消'
-      }
-    )
-    await auditReservationApi(row.id, targetStatus)
+    let auditRemark = ''
+    if (targetStatus === 2) {
+      // 拒绝时支持管理员选填拒绝原因，方便学生与 AI 助手核实真实原因
+      const { value } = await ElMessageBox.prompt(
+        `确认【拒绝】「${row.user_name || '该用户'}」预约「${targetName}」（${row.date} ${row.start_time}~${row.end_time}）的申请吗？可填写拒绝原因（选填）：`,
+        '预约审核 - 拒绝',
+        {
+          confirmButtonText: '确认拒绝',
+          cancelButtonText: '取消',
+          inputPlaceholder: '如：该时段有学院课程安排（选填）',
+          inputValidator: (val) => (!val || val.length <= 255 ? true : '审核备注不能超过 255 字')
+        }
+      )
+      auditRemark = value || ''
+    } else {
+      await ElMessageBox.confirm(
+        `确认【${actionText}】「${row.user_name || '该用户'}」预约「${targetName}」（${row.date} ${row.start_time}~${row.end_time}）的申请吗？`,
+        `预约审核 - ${actionText}`,
+        {
+          type: 'success',
+          confirmButtonText: `确认${actionText}`,
+          cancelButtonText: '取消'
+        }
+      )
+    }
+    await auditReservationApi(row.id, targetStatus, auditRemark)
     ElMessage.success(targetStatus === 1 ? '审核已通过' : '已拒绝该预约申请')
     loadList()
   } catch (err) {

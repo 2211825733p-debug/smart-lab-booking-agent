@@ -27,7 +27,7 @@ import logging
 
 from pymysql.constants import ER
 from sqlalchemy import and_, bindparam, or_, select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload
 
 from app.common.exceptions import BusinessException
@@ -36,6 +36,7 @@ from app.database import SessionLocal
 from app.services.booking_rules import at_capacity, hours_error
 from app.models.equipment import Equipment
 from app.models.lab import Lab
+from app.models.ai_receipt import AIReceipt, receipt_key, stage_receipt
 from app.models.reservation import Reservation
 from app.models.user import User
 from app.services import availability
@@ -81,20 +82,66 @@ class BookingConflict(BusinessException):
     """资源冲突时由调用方提供备选时段。"""
 
 
+def _load_existing_idempotent_booking(
+    db: Session, action_id: str, user_id: int, token_version: int
+) -> ReservationResponse | None:
+    """按幂等操作键回查当前用户会话已提交的预约记录（防止连点/超时重发重复建单）。"""
+    receipt = (
+        db.query(AIReceipt)
+        .filter_by(
+            action_key=receipt_key(action_id),
+            user_id=user_id,
+            token_version=token_version,
+            cancelled=False,
+        )
+        .first()
+    )
+    if not receipt:
+        return None
+    item = (
+        db.query(Reservation)
+        .options(
+            joinedload(Reservation.user),
+            joinedload(Reservation.lab),
+            joinedload(Reservation.equipment),
+        )
+        .filter(Reservation.id == receipt.reservation_id)
+        .first()
+    )
+    return _to_response(item) if item else None
+
+
 def create_reservation(
     db: Session,
     current_user: User,
     data: ReservationCreateRequest,
+    *,
+    action_id: str | None = None,
+    return_existing_on_duplicate: bool = False,
 ) -> ReservationResponse:
-    """创建预约；如果 MySQL 选中本事务作为死锁回滚方，从校验开始重试。"""
+    """创建预约；支持死锁自动重试、AI 二次确认回执与手动表单幂等防重。"""
     user_id, token_version = current_user.id, current_user.token_version
+    if return_existing_on_duplicate and action_id is not None:
+        existing = _load_existing_idempotent_booking(db, action_id, user_id, token_version)
+        if existing is not None:
+            return existing
+
     for attempt in range(1, MAX_BOOKING_ATTEMPTS + 1):
         try:
             reservation = _stage_reservation(db, user_id, token_version, data)
+            stage_receipt(db, reservation, action_id, token_version, cancelled=False)
             db.commit()
             break
+        except IntegrityError:
+            db.rollback()
+            if return_existing_on_duplicate and action_id is not None:
+                # 并发携带同一幂等键撞上唯一键时，回查首个成功事务创建的预约直接返回
+                existing = _load_existing_idempotent_booking(db, action_id, user_id, token_version)
+                if existing is not None:
+                    return existing
+            raise
         except BookingConflict as exc:
-            # 先释放资源行锁，再重新读取最新可用时段。
+            # 先释放资源行锁，再重新读取最新可用时段与跨实验室推荐。
             db.rollback()
             query = AvailabilityQuery(**data.model_dump(exclude={"remark"}))
             options = availability.search(db, query)
@@ -103,7 +150,7 @@ def create_reservation(
             raise
         except OperationalError as exc:
             db.rollback()
-            error_code = exc.orig.args[0] if exc.orig.args else None
+            error_code = exc.orig.args[0] if exc.orig else None
             if error_code == ER.LOCK_DEADLOCK and attempt < MAX_BOOKING_ATTEMPTS:
                 continue
             if error_code in (ER.LOCK_DEADLOCK, ER.LOCK_WAIT_TIMEOUT):
@@ -294,23 +341,48 @@ def cancel_reservation(
     db: Session,
     current_user: User,
     reservation_id: int,
+    *, action_id: str | None = None,
 ) -> ReservationResponse:
     """
     取消预约（PUT /api/reservation/{id}/cancel · 第 19 章）：
-    - 加行锁（with_for_update）：防止学生“取消”和管理员“审核”在同一毫秒并发修改导致状态覆盖；
+    - 统一锁序 `users -> labs -> reservations`：先无锁读取 lab_id 快照再锁父实验室行，
+      最后锁预约主键并更新 status，彻底消除新增复合二级索引 `ix_reservations_lab_date_status`
+      后与并发创建/审核之间的 InnoDB 主键↔二级索引 AB-BA 死锁（MySQL 1213）；
     - 防越权（IDOR 安全防御）：必须校验 reservation.user_id == current_user.id，他人预约返回 403；
     - 状态机校验：仅 status == 0（待审核）允许取消并流转为 3（已取消）。
     """
-    _lock_booking_user(db, current_user.id, current_user.token_version)
-    item = (
-        db.query(Reservation)
-        .filter(Reservation.id == reservation_id)
-        .with_for_update()
-        .populate_existing()
-        .first()
-    )
-    if not item:
-        raise BusinessException(message="预约记录不存在", code=404)
+    item: Reservation | None = None
+    for _ in range(MAX_BOOKING_ATTEMPTS):
+        _lock_booking_user(db, current_user.id, current_user.token_version)
+        snapshot = (
+            db.query(Reservation.lab_id)
+            .filter(Reservation.id == reservation_id)
+            .first()
+        )
+        if not snapshot:
+            raise BusinessException(message="预约记录不存在", code=404)
+
+        snap_lab_id = snapshot[0]
+        # 与 create_reservation / audit_reservation 在同一把实验室行锁上串行化，避免二级索引 AB-BA 死锁
+        db.query(Lab).filter(Lab.id == snap_lab_id).with_for_update().populate_existing().first()
+
+        item = (
+            db.query(Reservation)
+            .filter(Reservation.id == reservation_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        if not item:
+            db.rollback()
+            raise BusinessException(message="预约记录不存在", code=404)
+        # 极罕见并发下若该预约所属实验室发生变化，回滚并按新 lab_id 重新加锁
+        if item.lab_id != snap_lab_id:
+            db.rollback()
+            continue
+        break
+    else:
+        raise BusinessException(message="预约关联资源正在变更，请稍后重试", code=409)
 
     # 防水平越权（IDOR）：绝不能只凭 reservation_id 就修改，必须核对归属人！
     if item.user_id != current_user.id:
@@ -324,6 +396,7 @@ def cancel_reservation(
         )
 
     item.status = 3
+    stage_receipt(db, item, action_id, current_user.token_version, cancelled=True)
     db.commit()
     db.refresh(item)
     return _to_response(item)
@@ -333,26 +406,65 @@ def audit_reservation(
     db: Session,
     reservation_id: int,
     status: int,
+    *,
+    audit_remark: str | None = None,
 ) -> ReservationResponse:
     """
-    管理员审核预约（PUT /api/reservation/{id}/audit · 第 19 章）：
-    - 角色权限由路由层 Depends(get_current_admin) 保障；
-    - 加行锁（with_for_update）串行化并发审核/取消；
+    管理员审核预约（PUT /api/reservation/{id}/audit）：
+    - 角色权限由路由层 Depends(get_current_admin_for_write) 在同一写事务内复核；
+    - 严格遵循全局锁顺序 `labs -> equipments -> reservations`（若并发变更则回滚重试）；
     - 状态机约束：仅允许从 0（待审核）单向流转到 1（已通过）或 2（已拒绝）；
-    - 额外保护：若目标时段已过期，禁止再点「通过」，防止审批通过一个历史无效时段。
+    - 审核通过前在锁内重检：未过期、实验室开放且在时段内、设备未维修且未迁移、容量峰值未超限。
     """
     if status not in (1, 2):
         raise BusinessException(message="审核状态无效，仅支持 1（通过）或 2（拒绝）", code=400)
 
-    item = (
-        db.query(Reservation)
-        .filter(Reservation.id == reservation_id)
-        .with_for_update()
-        .populate_existing()
-        .first()
-    )
-    if not item:
-        raise BusinessException(message="预约记录不存在", code=404)
+    item: Reservation | None = None
+    lab: Lab | None = None
+    equipment: Equipment | None = None
+
+    for _ in range(MAX_BOOKING_ATTEMPTS):
+        snapshot = (
+            db.query(Reservation.lab_id, Reservation.equipment_id)
+            .filter(Reservation.id == reservation_id)
+            .first()
+        )
+        if not snapshot:
+            raise BusinessException(message="预约记录不存在", code=404)
+
+        snap_lab_id, snap_eq_id = snapshot
+        lab = (
+            db.query(Lab)
+            .filter(Lab.id == snap_lab_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        equipment = None
+        if snap_eq_id is not None:
+            equipment = (
+                db.query(Equipment)
+                .filter(Equipment.id == snap_eq_id)
+                .with_for_update()
+                .populate_existing()
+                .first()
+            )
+        item = (
+            db.query(Reservation)
+            .filter(Reservation.id == reservation_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        if not item:
+            db.rollback()
+            raise BusinessException(message="预约记录不存在", code=404)
+        if item.lab_id != snap_lab_id or item.equipment_id != snap_eq_id:
+            db.rollback()
+            continue
+        break
+    else:
+        raise BusinessException(message="预约关联资源正在变更，请稍后重试", code=409)
 
     if item.status != 0:
         label = STATUS_LABELS.get(item.status, str(item.status))
@@ -361,7 +473,7 @@ def audit_reservation(
             code=400,
         )
 
-    # 如果管理员点击「通过」，顺手检查该预约是否已过期及目标实验室/设备是否仍可用
+    # 如果管理员点击「通过」，在持有全部父资源行锁的状态下执行完整性与容量复核
     if status == 1:
         now = datetime.now()
         today = now.strftime("%Y-%m-%d")
@@ -371,21 +483,63 @@ def audit_reservation(
                 message="该预约时段已过期，无法审核通过（请选择拒绝或等待系统自动取消）",
                 code=400,
             )
-        if not item.lab or item.lab.status != 1:
+        if not lab or lab.status != 1:
             raise BusinessException(
                 message="目标实验室当前已关闭，无法审核通过",
                 code=400,
             )
-        reason = hours_error(item.lab, item.date, item.start_time, item.end_time)
+        reason = hours_error(lab, item.date, item.start_time, item.end_time)
         if reason:
             raise BusinessException(message=reason, code=400)
-        if item.equipment_id is not None and (not item.equipment or item.equipment.status != 1):
+        if item.equipment_id is not None:
+            if not equipment or equipment.status != 1:
+                raise BusinessException(
+                    message="目标设备当前正在维修中，无法审核通过",
+                    code=400,
+                )
+            if equipment.lab_id != item.lab_id:
+                raise BusinessException(
+                    message="目标设备已迁移至其他实验室，无法审核通过",
+                    code=400,
+                )
+
+        # 排他复核：排除本单自身，确认无整间互斥且设备并发占用未超过当前设备总数
+        overlap_query = db.query(Reservation).filter(
+            Reservation.lab_id == item.lab_id,
+            Reservation.date == item.date,
+            Reservation.id != item.id,
+            Reservation.status.in_([0, 1]),
+            Reservation.start_time < item.end_time,
+            Reservation.end_time > item.start_time,
+        )
+        if equipment is not None:
+            overlap_query = overlap_query.filter(
+                or_(
+                    Reservation.equipment_id == equipment.id,
+                    Reservation.equipment_id.is_(None),
+                )
+            )
+        overlaps = overlap_query.with_for_update().populate_existing().all()
+        if equipment is None and overlaps:
             raise BusinessException(
-                message="目标设备当前正在维修中，无法审核通过",
+                message="该时段存在其他有效预约，整间实验室预约无法审核通过",
                 code=400,
             )
+        if equipment is not None:
+            if any(row.equipment_id is None for row in overlaps):
+                raise BusinessException(
+                    message="该时段整间实验室已被预约，设备预约无法审核通过",
+                    code=400,
+                )
+            if at_capacity(overlaps, equipment.quantity):
+                raise BusinessException(
+                    message=f"该时段设备「{equipment.name}」已达到可用数量上限（{equipment.quantity} 台），无法审核通过",
+                    code=400,
+                )
 
     item.status = status
+    if audit_remark is not None:
+        item.audit_remark = audit_remark.strip() or None
     db.commit()
     db.refresh(item)
     return _to_response(item)
