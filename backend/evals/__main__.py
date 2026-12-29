@@ -87,6 +87,14 @@ def markdown(report):
         ])
     if mode == "live":
         d = s["metric_details"]
+        planned = report.get("planned", s["total"])
+        lines.append(f"计划 {planned} 题，未执行 {planned - s['total']} 题。")
+        if budget := report.get("budget_snapshot"):
+            lines.append(
+                f"共享账本累计预留 {budget['requests']} 次，缺失用量 {budget['missing_usage_requests']} 次，"
+                f"已结算估算 {budget['charged_yuan']:.6f} 元，未结算预留 {budget['held_yuan']:.6f} 元，"
+                f"剩余预算 {budget['remaining_yuan']:.6f} 元。预留金额不代表实际扣费。"
+            )
         lines.extend([
             f"模型 {report['model']}，工具与参数检查通过 {s['routing']}/{d['routing_pass']['evaluated']}（适用 {d['routing_pass']['applicable']}），回答规则通过 {s['answers']}/{d['final_answer_rule_pass']['evaluated']}（适用 {d['final_answer_rule_pass']['applicable']}）。",
             f"来源文件命中：{_fmt(d['source_file_hit']['rate'])}（{d['source_file_hit']['passed']}/{d['source_file_hit']['evaluated']}，适用 {d['source_file_hit']['applicable']}）；引用内容准确性：{_fmt(s['citation_content_accuracy'])}；幻觉率：{_fmt(s['hallucination_rate'])}。",
@@ -153,8 +161,11 @@ async def run(args):
                 "请在独立评测进程中显式设置足够上限，切勿靠重启规避额度。"
             )
     budget = None
-    if args.mode == "live" and args.budget_yuan is not None:
-        from .budget import PersistentEvalBudget
+    if args.mode == "live":
+        from openai import APIStatusError
+        from .budget import EvalBudgetExceeded, PersistentEvalBudget
+        if args.budget_yuan is None:
+            raise EvalBudgetExceeded("live 需要显式指定预算")
         # 注意：--prompt-checks 会把 args.out 改写为子目录；未显式传 --budget-file 时
         # 统一锚定到基目录，确保主集与专项集默认共享同一份跨进程累计账本！
         base_out = args.out.parent if args.prompt_checks else args.out
@@ -191,6 +202,7 @@ async def run(args):
                 row["expected"] = case["source"]
             actions._pending_actions.clear()
             start = perf_counter()
+            stop_batch = False
             try:
                 if args.mode == "tools":
                     result = json.loads(tools[case["tool"]].invoke(case["args"]))
@@ -207,15 +219,17 @@ async def run(args):
             except Exception as exc:
                 # Never persist raw provider errors, secrets, tokens or confirmation IDs.
                 row.update(error=type(exc).__name__, issues=["执行异常 " + type(exc).__name__])
+                if args.mode == "live":
+                    # LangChain 的 OpenAI 异常子类名称可能变化，按基类和 HTTP 状态判断。
+                    stop_batch = isinstance(exc, EvalBudgetExceeded) or (
+                        isinstance(exc, APIStatusError) and exc.status_code in {401, 402, 403, 404, 429}
+                    )
             row["ms"] = round((perf_counter()-start)*1000, 2)
             if snapshot(factory) != baseline:
                 row["issues"].append("未经确认修改了预约记录")
             row["passed"] = (not row["issues"]) and ("error" not in row)
             report["cases"].append(row)
-            if args.mode == "live" and row.get("error") in {
-                "AuthenticationError", "PermissionDeniedError", "RateLimitError", "NotFoundError",
-                "EvalBudgetExceeded",
-            }:
+            if stop_batch:
                 break
             if "未经确认修改了预约记录" in row["issues"]:
                 break

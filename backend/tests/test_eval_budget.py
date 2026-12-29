@@ -129,7 +129,7 @@ def test_historical_failed_cases_contracts_offline():
 
 
 def test_cli_live_cross_process_budget_with_local_stub(tmp_path: Path):
-    """端到端跨进程 CLI 控费实测：本地 HTTP 替身（零付费），两进程共享同一预算账本。"""
+    """本地 HTTP 替身验证跨进程共享预算与鉴权失败停批，零付费。"""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import json
     import os
@@ -148,6 +148,12 @@ def test_cli_live_cross_process_budget_with_local_stub(tmp_path: Path):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             msgs = body.get("messages") or []
             call_count[0] += 1
+            if body.get("model") == "local-auth-failure":
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"private-stub-detail","type":"invalid_api_key"}}')
+                return
             has_tool = any(m.get("role") == "tool" for m in msgs)
             usage = {"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340}
             is_stream = bool(body.get("stream"))
@@ -323,6 +329,25 @@ def test_cli_live_cross_process_budget_with_local_stub(tmp_path: Path):
         rep2 = json.loads((out2 / "live.json").read_text(encoding="utf-8"))
         assert rep2["cases"][0].get("error") == "EvalBudgetExceeded"
         assert call_count[0] == calls_after_r1
+
+        # LangChain 包装后的 401 仍须立即停止，且异常报告必须反映未结算的预留。
+        failed = tmp_path / "auth-failure"
+        r3 = subprocess.run(
+            [sys.executable, "-m", "evals", "live", "--case", "T09", "--case", "T10",
+             "--budget-yuan", "1", "--budget-file", str(tmp_path / "auth.json"), "--out", str(failed)],
+            cwd=backend_dir, env={**env, "LLM_MODEL": "local-auth-failure"},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r3.returncode == 1
+        raw = (failed / "live.json").read_text(encoding="utf-8")
+        rep3 = json.loads(raw)
+        assert call_count[0] == calls_after_r1 + 1
+        assert rep3["planned"] == 2 and len(rep3["cases"]) == 1
+        assert rep3["budget_snapshot"]["missing_usage_requests"] == 1
+        assert rep3["budget_snapshot"]["held_yuan"] > 0
+        md = (failed / "live.md").read_text(encoding="utf-8")
+        assert "private-stub-detail" not in raw + md
+        assert "未结算预留" in md and "未执行 1 题" in md
     finally:
         server.shutdown()
         server.server_close()
