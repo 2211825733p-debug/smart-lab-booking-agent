@@ -6,7 +6,7 @@
 
 **选实验室、查空档、预约设备。** 目标时段已满时，系统找出最多三个等长空档。学生核对时间和设备后确认提交，管理员在同一套系统中审核。
 
-[打开在线演示](https://2211825733p-debug.github.io/smart-lab-booking-agent/) · [在 Codespaces 运行全栈](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1) · [系统架构与 ADR](docs/ARCHITECTURE.md) · [面试指南](docs/INTERVIEW_GUIDE.md) · [v0.3.0 候选版说明](docs/releases/v0.3.0.md) · [v0.2.0 更新说明](docs/releases/v0.2.0.md) · [评测报告](docs/evaluation/README.md)
+[打开在线演示](https://2211825733p-debug.github.io/smart-lab-booking-agent/) · [在 Codespaces 运行全栈](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1) · [系统架构与 ADR](docs/ARCHITECTURE.md) · [面试指南](docs/INTERVIEW_GUIDE.md) · [v0.3.0 更新说明](docs/releases/v0.3.0.md) · [v0.2.0 更新说明](docs/releases/v0.2.0.md) · [评测报告](docs/evaluation/README.md)
 
 ## 试一次预约冲突
 
@@ -186,7 +186,9 @@ Compose 通过 Redis 共享计数。Redis 故障或生产环境未配置 Redis �
 
 [评测结果及运行方法](docs/evaluation/README.md) · [工具明细](docs/evaluation/tools.md) · [检索复测](docs/evaluation/rag.md) · [独立复核](docs/evaluation/holdout/rag.md)
 
-本地工具回归通过 24/24。保持向量检索阈值 0.45，整理两篇知识文档后，同一批领域问题首位命中从 11/12 提升到 12/12，独立复核的 8 条领域问题和 2 条无关问题也通过。上述结果来自固定参数和本地向量检索。DeepSeek Flash 的[首轮完整测试](docs/evaluation/flash/live.md)通过 29/39，调整工具提示后的[定向复测](docs/evaluation/flash/recheck/live.md)通过 11/14，工具与参数检查通过 14/14。两次样本范围不同。12 月 24 日的[完整评测与修正记录](docs/evaluation/flash/2026-12-24/README.md)中，39 道原题通过 35 道，沿用首次评分规则通过 34 道，另有 8 道预约专项题通过 7 道。此后针对查询位置、取消和断网重试调整了提示词，仅做定向复测。
+本地工具回归通过 24/24，离线编排通过 20/20，检索复测通过 16/16，独立检索复核通过 10/10。这些测试使用固定输入或预设工具调用。
+
+v0.3.0 的 DeepSeek Flash 最后一轮完整评测使用评分器 v2.0.0，主集通过 39/39，预约助手专项通过 8/8，独立变体通过 4/5。各组分别计分。后续 v2.0.1 只对三条新回答做了同文复核。详见[各轮成绩及评分边界](docs/evaluation/README.md#v030)。
 
 ## 🧪 自动化测试与 CI
 
@@ -197,7 +199,7 @@ Compose 通过 Redis 共享计数。Redis 故障或生产环境未配置 Redis �
 3. Playwright 在桌面和手机视口验证演示版。
 4. Docker Compose 构建镜像并验证登录、预约与取消。
 
-[RAG 评测](.github/workflows/rag-eval.yml) 独立运行。参阅[候选版验证记录](docs/DEVELOPMENT_PROGRESS.md)和[浏览器测试说明](frontend/e2e/README.md)。
+[RAG 评测](.github/workflows/rag-eval.yml) 独立运行。参阅[版本验证记录](docs/DEVELOPMENT_PROGRESS.md)和[浏览器测试说明](frontend/e2e/README.md)。
 
 在独立测试终端中显式指定专用测试库 TEST_DATABASE_URL。确保 REDIS_URL 为空，TEST_REDIS_URL 仅指向专用测试实例。切勿在业务库运行测试。
 
