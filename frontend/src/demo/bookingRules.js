@@ -66,6 +66,23 @@ function parseClock(text, priorPeriod) {
   return { period, time: String(hour).padStart(2, '0') + ':' + String(minute).padStart(2, '0') }
 }
 
+// 演示版只为明确的操作请求生成确认卡。即使日期、时段或编号完整，也不能据此推断用户要提交。
+export function requestedDraft(prompt) {
+  const text = prompt.replace(/\s/g, '')
+  const [request] = text.split(/备注|用途/, 1)
+  const optOut =
+    /(?:别|不|不要|不用|不想|不必|不需要|不打算)(?:再|直接|帮我|替我|给我)*(?:预约|约|预订|取消|提交|执行|操作|生成|办理)/
+  const hypothetical = /仅查|只查|问问|咨询|了解|假如|如果|是否|只是看看|吗|[?？]/
+  if (optOut.test(text) || hypothetical.test(request)) return null
+
+  const directive = request.match(
+    /^(?:今天|明天|后天|\d{4}-\d{2}-\d{2})?[，,]?(?:麻烦|请)?(?:现在|直接)?(?:帮我|替我|给我|我要|我想|想)?(取消|预约)/
+  )
+  if (directive?.[1] === '取消') return 'cancel'
+  if (directive?.[1] === '预约') return 'create'
+  return null
+}
+
 export function parseBookingIntent(db, prompt, offsetDate, queryOnly = false) {
   const [request, remark] = prompt.split(/(?:备注|用途)[：:是写为 ]*/, 2)
   const q = request.toLowerCase().replace(/\s/g, '')

@@ -165,6 +165,10 @@ def create_chat_model() -> ChatOpenAI:
     )
 
 
+# 只展示已公开的规章名称，不从模型回答或文档正文提取文件名。
+PUBLIC_DOCS = {"预约规则.md", "开放时间.md", "设备使用.md", "安全规范.md"}
+
+
 def _tool_output_preview(name: str, output: Any) -> str:
     """Expose only a short, fixed summary. Never echo raw documents or records."""
     raw = output.content if isinstance(output, ToolMessage) else output
@@ -380,12 +384,19 @@ async def stream_agent(
             elif kind == "on_tool_end":
                 name = event.get("name") or ""
                 output = (event.get("data") or {}).get("output")
-                yield {
+                step = {
                     "type": "tool_end",
                     "name": name,
                     "label": TOOL_LABELS.get(name, "查询预约信息"),
                     "preview": _tool_output_preview(name, output),
                 }
+                if (name == "search_lab_docs" and isinstance(output, ToolMessage)
+                        and output.status == "success" and isinstance(output.artifact, list)):
+                    sources = [s.removesuffix(".md") for s in output.artifact
+                               if isinstance(s, str) and s in PUBLIC_DOCS]
+                    if sources:
+                        step["sources"] = list(dict.fromkeys(sources))
+                yield step
                 # 仅对写草案工具白名单提取并推送 action_confirm 卡片事件
                 if name in WRITE_PROPOSAL_TOOLS:
                     confirm_ticket = _extract_confirm_ticket(output)

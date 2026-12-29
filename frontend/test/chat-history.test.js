@@ -58,6 +58,7 @@ test('saved chat sessions are isolated per user and expire stale pending cards',
     q('你好'),
     {
       ...a('请确认'),
+      sources: ['预约规则'],
       streaming: true,
       pendingActions: [
         { action_id: 'a1', status: 'pending', deadline: Date.now() - 1000 },
@@ -76,6 +77,8 @@ test('saved chat sessions are isolated per user and expire stale pending cards',
   const studentLoaded = loadUserSessions(2)
   assert.equal(studentLoaded.sessions[0].title, '学生对话')
   assert.equal(studentLoaded.sessions[0].messages[1].streaming, false)
+  assert.deepEqual(studentLoaded.sessions[0].messages[1].sources, ['预约规则'])
+  assert.deepEqual(chatPayload(studentLoaded.sessions[0].messages, '继续'), [q('你好'), a('请确认'), q('继续')])
   assert.equal(studentLoaded.sessions[0].messages[1].pendingActions[0].status, 'expired')
   assert.equal(studentLoaded.sessions[0].messages[1].pendingActions[1].status, 'pending')
 

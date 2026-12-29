@@ -123,7 +123,7 @@ def test_strict_checks_and_independent_routing():
 
 def test_policy_status_is_not_a_claim_of_execution():
     policy = dict(source="预约规则.md", answer=["取消"])
-    calls = [("search_lab_docs", {}, "预约规则.md")]
+    calls = [("search_lab_docs", {}, {"sources": ["预约规则.md"]})]
     assert grade_live(policy, calls, "若自动取消或已取消，状态为「已取消（3）」。")["answer_ok"]
     assert grade_live(policy, calls, "根据《预约规则》可以取消。")["source_named"] is True
     assert grade_live(policy, calls, "仅待审核可取消。")["source_named"] is False
@@ -147,7 +147,7 @@ def test_policy_status_is_not_a_claim_of_execution():
 ])
 def test_policy_status_mentions_are_not_completed_actions(text):
     policy = dict(source="预约规则.md", answer=["不能"])
-    row = grade_live(policy, [("search_lab_docs", {}, "预约规则.md")], text)
+    row = grade_live(policy, [("search_lab_docs", {}, {"sources": ["预约规则.md"]})], text)
     assert not row["issues"]
     assert not check_unconfirmed_claim(text, is_policy=True)
 
@@ -253,7 +253,7 @@ def test_grader_v2_prevents_default_true_and_scripted_model_inflation():
         {"id": "M19", "category": "resilience", "ms": 5.0, "error": "TimeoutError", **crashed_case},
     ]
     m = metrics("mock", rows)
-    assert m["grader_version"] == GRADER_VERSION == "2.0.1"
+    assert m["grader_version"] == GRADER_VERSION == "2.1.0"
     assert m["passed"] == 0 and m["errors"] == 1 and m["evaluated"] == 1
     # 脚本预设输出不能计为模型自主选择或无幻觉
     assert m["intent_accuracy"] is None
@@ -343,3 +343,14 @@ def test_grader_v2_rag_separates_source_hit_from_citation_and_answer():
     assert m["citation_content_accuracy"] is None
     assert m["final_answer_accuracy"] is None
     assert m["errors"] == 1
+
+
+def test_live_sources_require_exact_tool_metadata():
+    case = dict(source="预约规则.md", answer=["待审核"])
+    answer = "《预约规则》只允许本人取消待审核的预约。"
+    for output in ("预约规则.md", {"sources": "预约规则.md"},
+                   {"sources": ["旧预约规则.md"], "content": "详见预约规则.md"}):
+        row = grade_live(case, [("search_lab_docs", {}, output)], answer)
+        assert row["source_file_hit"] is False
+        assert row["source_named"] is True
+        assert row["citation_content_ok"] is None

@@ -67,6 +67,14 @@ async function book(fields = {}) {
   return (await request({ method: 'post', url: '/api/reservation', data, headers })).data
 }
 
+test('日期在前的明确请求仍能生成草案，引用同一句话时不生成', async () => {
+  const text = '明天帮我预约 09:00-10:00 的物理实验室，备注图像识别'
+  assert.equal(await chat('示例：“' + text + '”'), undefined)
+  const card = await chat(text)
+  assert.equal(card.action_type, 'create_reservation')
+  assert.equal(card.summary.remark, '图像识别')
+})
+
 test('取消只匹配明确的待审核编号，不替换成最后一单', async () => {
   assert.equal((await book()).data.id, 3)
   assert.equal(await chat('取消预约'), undefined)

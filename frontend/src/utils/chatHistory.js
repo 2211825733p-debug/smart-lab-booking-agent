@@ -137,6 +137,7 @@ export function saveUserSessions(userId, sessions, activeId) {
         content: msg.content,
         model: msg.model || '',
         statusText: '',
+        sources: Array.isArray(msg.sources) ? msg.sources : [],
         steps: Array.isArray(msg.steps)
           ? msg.steps.map((s) => ({ ...s, status: s.status === 'running' ? 'done' : s.status }))
           : [],

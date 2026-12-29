@@ -78,15 +78,16 @@ def build_tools(user_id: int, *, token_version: int) -> list:
             ensure_ascii=False,
         )
 
-    @tool
-    def search_lab_docs(query: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def search_lab_docs(query: str) -> tuple[str, list[str]]:
         """仅检索实验室规章、开放时间、安全规范和设备使用说明。询问助手自身功能或能否代办时不要调用。"""
         try:
-            content = kb_service.search(query=query)
-            return content or "知识库中未检索到与该问题直接相关的规章资料"
+            hits = kb_service.search_docs(query=query)
+            content = kb_service.format_hits(hits) or "知识库中未检索到与该问题直接相关的规章资料"
+            return content, [hit["source"] for hit in hits]
         except Exception:
             logger.exception("Agent 工具 search_lab_docs 执行异常")
-            return json.dumps({"ok": False, "error": "知识库检索暂时不可用，请稍后重试"}, ensure_ascii=False)
+            return json.dumps({"ok": False, "error": "知识库检索暂时不可用，请稍后重试"}, ensure_ascii=False), []
 
     @tool
     def list_open_labs(keywords: str = "", min_capacity: int | None = None) -> str:

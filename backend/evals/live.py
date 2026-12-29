@@ -100,7 +100,15 @@ async def execute(graph, case, *, budget: PersistentEvalBudget | None = None):
                 budget.mark_missing_usage(timer._tickets.pop(0))
         raise
     messages = result["messages"][len(inputs):]
-    outputs = {m.tool_call_id: m.content for m in messages if isinstance(m, ToolMessage)}
+    outputs = {}
+    for msg in messages:
+        if not isinstance(msg, ToolMessage):
+            continue
+        if msg.name == "search_lab_docs":
+            sources = msg.artifact if msg.status == "success" and isinstance(msg.artifact, list) else []
+            outputs[msg.tool_call_id] = {"sources": sources, "content": msg.content}
+        else:
+            outputs[msg.tool_call_id] = msg.content
     calls = [(call["name"], call["args"], outputs.get(call["id"], ""))
              for m in messages if isinstance(m, AIMessage) for call in m.tool_calls]
     answer = agent._extract_text(messages[-1].content) if messages and isinstance(messages[-1], AIMessage) else ""
