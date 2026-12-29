@@ -80,7 +80,7 @@ def build_tools(user_id: int, *, token_version: int) -> list:
 
     @tool
     def search_lab_docs(query: str) -> str:
-        """检索实验室规章制度向量知识库（预约规则、安全规范、文档开放时间、设备使用说明）。"""
+        """仅检索实验室规章、开放时间、安全规范和设备使用说明。询问助手自身功能或能否代办时不要调用。"""
         try:
             content = kb_service.search(query=query)
             return content or "知识库中未检索到与该问题直接相关的规章资料"
@@ -123,7 +123,7 @@ def build_tools(user_id: int, *, token_version: int) -> list:
 
     @tool
     def list_lab_equipments(lab_id: int | None = None, keywords: str = "") -> str:
-        """查询设备清单及正常/维修状态。可传 lab_id 查指定实验室，也可不传 lab_id 仅按 keywords 跨实验室搜索。"""
+        """查询设备数量、清单与状态。指定实验室时必传整数 lab_id，只有室名时先等 list_open_labs 返回编号。keywords 用于筛选设备，仅跨实验室查找时可省略 lab_id。"""
         try:
             kw = (keywords or "").strip() or None
             with SessionLocal() as tool_db:

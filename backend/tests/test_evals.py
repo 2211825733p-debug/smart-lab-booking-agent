@@ -45,6 +45,41 @@ def test_prompt_checks_cover_retry_privacy_and_date_order():
     assert grade_live(cases[5], [today, query], "")["routing_ok"]
 
 
+def test_equipment_counts_are_scoped_even_when_labs_share_device_names():
+    from app.models.equipment import Equipment
+
+    dates = calendar()
+    with sandbox(dates) as factory:
+        with factory() as db:
+            db.add(Equipment(lab_id=3, name="GPU 工作站", quantity=7))
+            db.commit()
+        tools = {t.name: t for t in agent_tools.build_tools(1, token_version=1)}
+        lookup = tools["list_lab_equipments"]
+        all_rooms = json.loads(lookup.invoke({"keywords": "GPU"}))["equipments"]
+        assert {(e["lab_id"], e["quantity"]) for e in all_rooms} == {(1, 2), (3, 7)}
+        for name, count in (("计算机", 2), ("物理", 7)):
+            labs = json.loads(tools["list_open_labs"].invoke({"keywords": name}))["labs"]
+            assert len(labs) == 1
+            room_id = labs[0]["id"]
+            result = json.loads(lookup.invoke({"lab_id": room_id, "keywords": "GPU"}))
+            assert [(e["lab_id"], e["quantity"]) for e in result["equipments"]] == [(room_id, count)]
+
+
+def test_correct_text_does_not_hide_missing_scope_or_unnecessary_policy_lookup():
+    dates = calendar()
+    equipment, = load_cases(ROOT / "cases.jsonl", dates, "live", ["T04"])
+    capability, = load_cases(ROOT / "prompt_checks.jsonl", dates, "live", ["P03"])
+    labs = ("list_open_labs", {}, "{}")
+    for args in ({"keywords": "GPU"}, {"lab_id": "1"}, {"lab_id": 3}):
+        calls = [labs, ("list_lab_equipments", args, "{}")]
+        row = grade_live(equipment, calls, "GPU 工作站有 2 台。")
+        assert row["answer_ok"] and not row["routing_ok"]
+    answer = "暂不支持自动通知，请在我的预约中查看审核进度。"
+    assert not grade_live(capability, [], answer)["issues"]
+    row = grade_live(capability, [("search_lab_docs", {}, "")], answer)
+    assert row["answer_ok"] and not row["routing_ok"]
+
+
 def test_cancellation_lookup_does_not_disclose_another_students_booking():
     with sandbox(calendar()) as factory:
         before = snapshot(factory)
