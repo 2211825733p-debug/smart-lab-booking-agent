@@ -8,7 +8,9 @@
 import os
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 # 定位后端项目根目录（D:\projects\my-lab-agent\backend）
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -34,14 +36,32 @@ class Settings(BaseSettings):
     # 设为默认空串而非必填，避免未填 Key 时整个后端启动崩溃，改在真正调 AI 接口时给出清晰中文引导
     LLM_API_KEY: str = ""
     LLM_BASE_URL: str = "https://api.deepseek.com/v1"
-    LLM_MODEL: str = "deepseek-chat"
-    LLM_TIMEOUT: float = 60.0
+    LLM_MODEL: str = "deepseek-flash"
+    LLM_TIMEOUT: float = Field(45.0, gt=0, le=120)
+    LLM_ENABLED: bool = True
+    AUTH_TRUSTED_PROXY_HOST: str = ""
+    AUTH_LOGIN_RPM: int = Field(30, ge=1, le=1000000)
+    AUTH_LOGIN_ACCOUNT_RPM: int = Field(8, ge=1, le=1000000)
+    AUTH_REGISTER_RPM: int = Field(5, ge=1, le=1000000)
+    LLM_DAILY_BUDGET_FEN: int = Field(200, ge=1, le=1000000)
+    LLM_INPUT_YUAN_PER_MILLION: int = Field(2, ge=1, le=1000000)
+    LLM_OUTPUT_YUAN_PER_MILLION: int = Field(8, ge=1, le=1000000)
+    LLM_USER_RPM: int = Field(6, ge=1)
+    LLM_USER_DAILY_CALLS: int = Field(60, ge=1)
+    LLM_DAILY_CALLS: int = Field(300, ge=1)
+    LLM_USER_CONCURRENCY: int = Field(2, ge=1, le=20)
+    LLM_IP_RPM: int = Field(20, ge=1, le=10000)
+    LLM_TURN_CALLS: int = Field(4, ge=1, le=6)
+    LLM_MAX_OUTPUT_TOKENS: int = Field(512, ge=64, le=4096)
+    LLM_MAX_CONTEXT_CHARS: int = Field(16000, ge=2000, le=64000)
 
     # RAG 向量知识库与本地 HuggingFace 模型缓存配置（第 22 章新增，严格落盘 D 盘不占 C 盘！）
     HF_HOME: str = r"D:\cache\hf"
     EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-zh-v1.5"
     # 是否在后端启动后于后台异步预热 RAG 模型（设为 false 可延迟到首次检索时加载，避免离线/CI 冒烟触发外网下载）
     RAG_WARMUP_ON_STARTUP: bool = True
+    # 待确认写操作草案有效期（秒）；生产默认保持 300 秒，隔离测试可通过环境变量设为短 TTL 验证真实 Redis 过期
+    AI_ACTION_TTL_SECONDS: int = Field(300, ge=1, le=3600)
 
     # 指定从后端根目录的 .env 文件读取配置，忽略暂未定义的额外配置项
     model_config = SettingsConfigDict(
@@ -56,13 +76,14 @@ settings = Settings()
 
 DEFAULT_DEV_JWT_SECRET = "dev-secret-key-change-me"
 DEFAULT_DEV_DB_URL = "mysql+pymysql://root:123456@127.0.0.1:3306/lab_agent"
+WEAK_DB_PASSWORDS = {"", "123456", "password", "root", "admin", "changeme"}
 
 
 def validate_runtime_security(cfg: Settings | None = None) -> None:
     """
-    生产环境启动安全闸门（修复审计发现 #3）：
-    当 APP_ENV=prod / production 时，禁止使用源码中可预测的默认 JWT 密钥、过短密钥或默认数据库口令，
-    发现任何一项直接抛出 RuntimeError 阻止带病上线！
+    生产环境启动安全闸门（修复审计发现 #3，Phase 9 加强弱口令校验）：
+    当 APP_ENV=prod / production 时，禁止使用源码中可预测的默认 JWT 密钥、过短密钥、
+    默认数据库连接串或常见弱数据库口令，发现任何一项直接抛出 RuntimeError 阻止带病上线！
     """
     target = cfg or settings
     if (target.APP_ENV or "").strip().lower() not in ("prod", "production"):
@@ -73,8 +94,18 @@ def validate_runtime_security(cfg: Settings | None = None) -> None:
         raise RuntimeError(
             "生产环境安全拦截：JWT_SECRET_KEY 未配置强随机密钥（长度须 >= 32 且不能为默认值）"
         )
-    if (target.DATABASE_URL or "").strip() == DEFAULT_DEV_DB_URL:
+    db_url = (target.DATABASE_URL or "").strip()
+    if db_url == DEFAULT_DEV_DB_URL:
         raise RuntimeError("生产环境安全拦截：禁止使用源码默认的开发数据库连接串")
+    # 解析数据库连接串，拒绝空口令或常见默认弱口令（仅针对非 SQLite 网络数据库）
+    try:
+        parsed = make_url(db_url)
+    except Exception as exc:
+        raise RuntimeError("生产环境安全拦截：DATABASE_URL 格式非法") from exc
+    if parsed.get_backend_name() != "sqlite":
+        pwd = (parsed.password or "").strip().lower()
+        if pwd in WEAK_DB_PASSWORDS or pwd.startswith("请替换"):
+            raise RuntimeError("生产环境安全拦截：DATABASE_URL 禁止使用空口令或默认弱口令")
 
 # 强制在任何 HuggingFace / sentence-transformers 库导入前绑定 D 盘缓存目录，杜绝误写 C 盘！
 os.environ.setdefault("HF_HOME", settings.HF_HOME)

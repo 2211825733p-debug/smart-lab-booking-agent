@@ -27,8 +27,15 @@ from app.schemas.reservation import ReservationCreateRequest
 from app.config import settings
 from app.services import reservation_service
 
-# 待确认草案有效期：5 分钟（超时自动失效，防止陈旧确认卡片被误点）
+# 待确认草案有效期默认值：5 分钟（超时自动失效，防止陈旧确认卡片被误点）
 ACTION_TTL_SECONDS = 300
+
+
+def _get_action_ttl() -> int:
+    """获取待确认草案有效期：若测试 monkeypatch 了模块常量则优先使用，否则读取配置项（默认 300 秒）。"""
+    if ACTION_TTL_SECONDS != 300:
+        return ACTION_TTL_SECONDS
+    return settings.AI_ACTION_TTL_SECONDS
 
 
 @dataclass
@@ -76,21 +83,22 @@ def create_pending_action(
 ) -> dict[str, Any]:
     """创建并保存一条绑定当前登录会话、带一次性 Nonce 的服务端待确认草案。"""
     action_id = secrets.token_urlsafe(24)
+    ttl = _get_action_ttl()
     record = dict(action_id=action_id, user_id=user_id, token_version=token_version,
                   action_type=action_type, payload=payload, summary=summary)
     if settings.REDIS_URL:
-        _redis_backend().store(settings.REDIS_URL, record, ACTION_TTL_SECONDS)
+        _redis_backend().store(settings.REDIS_URL, record, ttl)
     else:
         with _store_lock:
             now = monotonic()
             _purge_expired_locked(now)
-            _pending_actions[action_id] = PendingAction(**record, expires_at=now + ACTION_TTL_SECONDS)
+            _pending_actions[action_id] = PendingAction(**record, expires_at=now + ttl)
 
     return {
         "action_id": action_id,
         "action_type": action_type,
         "summary": summary,
-        "expires_in": ACTION_TTL_SECONDS,
+        "expires_in": ttl,
     }
 
 
@@ -125,7 +133,7 @@ def confirm_pending_action(
 
     if record.action_type == "create_reservation":
         req = ReservationCreateRequest(**record.payload)
-        created = reservation_service.create_reservation(db, current_user, req)
+        created = reservation_service.create_reservation(db, current_user, req, action_id=action_id)
         return {
             "action_type": "create_reservation",
             "message": f"预约已正式提交（编号 #{created.id}），当前状态为「待审核」，请等待管理员审核",
@@ -134,7 +142,7 @@ def confirm_pending_action(
 
     if record.action_type == "cancel_reservation":
         reservation_id = int(record.payload["reservation_id"])
-        cancelled = reservation_service.cancel_reservation(db, current_user, reservation_id)
+        cancelled = reservation_service.cancel_reservation(db, current_user, reservation_id, action_id=action_id)
         return {
             "action_type": "cancel_reservation",
             "message": f"预约（编号 #{cancelled.id}）已成功取消，该时段已释放",

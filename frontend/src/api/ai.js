@@ -28,6 +28,18 @@ export function aiChatApi(data) {
   })
 }
 
+// Read-only reconciliation after a timeout. Never resend a confirmation.
+export function getAiReceiptApi(actionId) {
+  return request.get(`/api/ai/actions/${encodeURIComponent(actionId)}/receipt`)
+}
+
+/**
+ * 查询当前登录用户本人的今日 AI 调用配额（GET /api/ai/quota）
+ */
+export function getAiQuotaApi() {
+  return request.get('/api/ai/quota')
+}
+
 /**
  * 确认执行 AI 生成的待确认写操作草案（POST /api/ai/actions/{actionId}/confirm）
  * 服务端重新校验 JWT、核对归属并原子消费一次性 Nonce 后才真正写数据库！

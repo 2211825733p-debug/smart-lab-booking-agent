@@ -6,12 +6,14 @@ import request from '@/utils/request'
 /**
  * 提交实验室或设备预约申请（POST /api/reservation）
  * @param {{ lab_id: number, equipment_id?: number | null, date: string, start_time: string, end_time: string, remark?: string }} data
+ * @param {string} [idempotencyKey] 可选幂等键，防止重复点击或网络超时重发造成重复预约
  */
-export function createReservationApi(data) {
+export function createReservationApi(data, idempotencyKey) {
   return request({
     url: '/api/reservation',
     method: 'post',
-    data
+    data,
+    ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {})
   })
 }
 
@@ -44,12 +46,17 @@ export function cancelReservationApi(id) {
  * 管理员审核预约（PUT /api/reservation/{id}/audit）
  * @param {number} id 预约记录 ID
  * @param {1 | 2} status 1-通过，2-拒绝
+ * @param {string} [auditRemark] 可选审核备注/拒绝原因
  */
-export function auditReservationApi(id, status) {
+export function auditReservationApi(id, status, auditRemark) {
+  const data = { status }
+  if (auditRemark && String(auditRemark).trim()) {
+    data.audit_remark = String(auditRemark).trim()
+  }
   return request({
     url: `/api/reservation/${id}/audit`,
     method: 'put',
-    data: { status }
+    data
   })
 }
 

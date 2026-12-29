@@ -66,9 +66,11 @@ jobs:
           python init_demo_data.py
           pytest -v -m "not rag"
 
-      - name: Evaluate booking tools on isolated data
+      - name: Evaluate booking tools and 20-scenario Mock Agent on isolated data
         working-directory: backend
-        run: python -m evals tools
+        run: |
+          python -m evals tools
+          python -m evals mock
 
       - name: Upload evaluation results
         if: always()
@@ -99,6 +101,56 @@ jobs:
           npm ci
           npm test
           npm run build
+
+  demo-e2e:
+    # 在 PR 与 main 常规检查中对 GitHub Pages 演示构建执行桌面与手机 Playwright E2E
+    name: Playwright Demo E2E
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Chromium for Playwright
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/pw-browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Build demo bundle with Pages base path
+        working-directory: frontend
+        env:
+          VITE_DEMO_MODE: "true"
+          VITE_BASE_PATH: "/smart-lab-booking-agent/"
+        run: npm run build
+
+      - name: Run Playwright demo E2E (desktop & mobile, zero /api requests)
+        working-directory: frontend
+        env:
+          E2E_SKIP_BUILD: "1"
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/pw-browsers
+          PLAYWRIGHT_CHANNEL: ""
+          VITE_BASE_PATH: "/smart-lab-booking-agent/"
+        run: npm run test:e2e:demo
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-demo-e2e-artifacts
+          path: frontend/e2e-artifacts/
+          if-no-files-found: ignore
 
   docker-build:
     # 校验 docker-compose.yml 语法、构建前后端镜像并执行全栈 Compose 冒烟验证（不推送镜像，不依赖大模型 Key 与外网模型下载）
@@ -243,23 +295,3 @@ jobs:
       - name: Tear down Compose stack and volumes
         if: always()
         run: docker compose down -v --remove-orphans
-
-  release:
-    name: Publish v0.2.0 after checks
-    needs: [backend-tests, frontend-build, docker-build]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: v0.2.0'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Publish this tested commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create v0.2.0 --target "$GITHUB_SHA" --title "v0.2.0 · 空闲查询、预约推荐与 AI 评测" --notes-file docs/releases/v0.2.0.md

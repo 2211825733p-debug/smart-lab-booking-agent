@@ -59,6 +59,12 @@ const router = createRouter({
           component: () => import('@/views/User.vue')
         },
         { path: 'ai-chat', name: 'AIChat', component: () => import('@/views/AIChat.vue') },
+        {
+          path: 'ai-usage',
+          name: 'AiUsage',
+          meta: { requiresAdmin: true },
+          component: () => import('@/views/AiUsage.vue')
+        },
         { path: 'profile', name: 'Profile', component: () => import('@/views/Profile.vue') },
         { path: 'password', name: 'Password', component: () => import('@/views/Password.vue') }
       ]

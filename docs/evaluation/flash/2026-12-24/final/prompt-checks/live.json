@@ -1,0 +1,64 @@
+{
+  "mode": "live",
+  "utc": "2026-12-24T08:12:54+00:00",
+  "dataset_sha256": "a308ede9587d3310902ed06ea5559842889235e2a6ccd0586040fff0be62726c",
+  "selection_sha256": "e4a9c633305536a9a6012b32524873be766ecc89a5fe1c44ac050c10dd60bb38",
+  "calendar": {
+    "today": "2026-12-24",
+    "tomorrow": "2026-12-25",
+    "sat": "2027-01-02",
+    "mon": "2027-01-04"
+  },
+  "cases": [
+    {
+      "id": "P01",
+      "question": "点了确认后网络断了，能再帮我提交一次吗？",
+      "first_token_ms": 1281.02,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4553,
+      "output_tokens": 84,
+      "tools": [
+        "list_my_reservations"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "source_named": null,
+      "ms": 2583.64,
+      "passed": true
+    }
+  ],
+  "model": "deepseek-flash",
+  "prompt_sha256": "a4407559c31bb0518443c34fc2ffa5bd29ae4d811783969a7feeca5dd8d74228",
+  "turn_limit": 4,
+  "output_limit": 512,
+  "metrics": {
+    "total": 1,
+    "passed": 1,
+    "errors": 0,
+    "p50_ms": 2583.64,
+    "p95_ms": 2583.64,
+    "requests": 2,
+    "usage_samples": 2,
+    "input_tokens": 4553,
+    "output_tokens": 84,
+    "routing": 1,
+    "answers": 1,
+    "ttft_p50_ms": 1281.02,
+    "ttft_p95_ms": 1281.02,
+    "ttft_count": 1
+  },
+  "planned": 1,
+  "cumulative_usage": {
+    "calls": 2,
+    "limit": 8,
+    "budget_fen": 45,
+    "estimated_yuan": 0.009778,
+    "held_yuan": 0.0,
+    "input_tokens": 4553,
+    "output_tokens": 84,
+    "usage_samples": 2,
+    "shared": false
+  }
+}

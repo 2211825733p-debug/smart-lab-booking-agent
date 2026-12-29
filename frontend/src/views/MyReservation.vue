@@ -58,9 +58,15 @@
           <template #default="{ row }"> {{ row.start_time }} ~ {{ row.end_time }} </template>
         </el-table-column>
 
-        <el-table-column prop="remark" label="用途备注" min-width="150" show-overflow-tooltip>
+        <el-table-column prop="remark" label="用途备注" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.remark || '—' }}
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="audit_remark" label="审核备注" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.audit_remark || '—' }}
           </template>
         </el-table-column>
 

@@ -6,7 +6,7 @@
 
 **选实验室、查空档、预约设备。** 目标时段已满时，系统找出最多三个等长空档。学生核对时间和设备后确认提交，管理员在同一套系统中审核。
 
-[打开在线演示](https://2211825733p-debug.github.io/smart-lab-booking-agent/) · [在 Codespaces 运行全栈](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1) · [v0.2.0 更新说明](docs/releases/v0.2.0.md) · [评测报告](docs/evaluation/README.md)
+[打开在线演示](https://2211825733p-debug.github.io/smart-lab-booking-agent/) · [在 Codespaces 运行全栈](https://codespaces.new/2211825733p-debug/smart-lab-booking-agent?quickstart=1) · [系统架构与 ADR](docs/ARCHITECTURE.md) · [面试指南](docs/INTERVIEW_GUIDE.md) · [v0.3.0 更新说明](docs/releases/v0.3.0.md) · [v0.2.0 更新说明](docs/releases/v0.2.0.md) · [评测报告](docs/evaluation/README.md)
 
 ## 试一次预约冲突
 
@@ -147,18 +147,61 @@ npm run dev
 
 ---
 
+## 真实模型与费用控制
+
+后端默认使用 `deepseek-flash`，关闭思考模式和 SDK 自动重试。填写本机 `backend/.env` 中的 `LLM_API_KEY` 后重启后端。Compose 用户可在项目根目录执行 `docker compose --env-file backend/.env up -d --build`。使用其他服务时同时设置匹配的地址、模型名和密钥。请勿把密钥放入前端、版本库、截图或聊天记录。公开演示站始终使用本地模拟。
+
+| 后端设置 | 默认值 | 作用 |
+|---|---:|---|
+| AUTH_LOGIN_RPM | 30 | 同一来源每 60 秒的登录尝试次数 |
+| AUTH_LOGIN_ACCOUNT_RPM | 8 | 同一来源、同一账号每 60 秒的登录尝试次数 |
+| AUTH_REGISTER_RPM | 5 | 同一来源每 60 秒的注册尝试次数 |
+| LLM_DAILY_BUDGET_FEN | 200 | 全站每日估算预算，单位为分 |
+| LLM_INPUT_YUAN_PER_MILLION | 2 | 每百万输入 Token 的估算单价，单位为元 |
+| LLM_OUTPUT_YUAN_PER_MILLION | 8 | 每百万输出 Token 的估算单价，单位为元 |
+| LLM_ENABLED | true | 设为 false 并重启可暂停 AI，普通预约仍可使用 |
+| LLM_USER_RPM | 6 | 每个登录用户在连续 60 秒内的提问次数，普通和流式请求共用 |
+| LLM_USER_DAILY_CALLS | 60 | 每人每天的模型请求上限 |
+| LLM_DAILY_CALLS | 300 | 全站每天的模型请求上限 |
+| LLM_TURN_CALLS | 4 | 一轮提问最多调用模型的次数，包含工具执行后的再次生成 |
+| LLM_MAX_CONTEXT_CHARS | 16000 | 单次模型输入的消息正文与工具参数字符数上限，含历史记录及工具结果 |
+| LLM_MAX_OUTPUT_TOKENS | 512 | 单次生成上限 |
+| LLM_TIMEOUT | 45 | SDK 请求超时秒数 |
+
+按北京时间零点重置日额度。每次向模型发送前预扣一次，超时或失败也计入。请求进入时额度已用尽返回 HTTP 429，流开始后达到限制则发送 SSE error。调用次数和输入字符数无法直接换算为金额。独立运行的评测、其他应用和直接使用同一密钥的请求不共享网站额度。
+
+Compose 通过 Redis 共享计数。Redis 故障或生产环境未配置 Redis 时暂停 AI 服务。开发环境未配置 Redis 时仅单进程计数，重启清零。密钥一旦泄露请立即在服务商控制台轮换。
+
+管理员在「AI 智能实验室助手」中点击「今日 AI 用量」可查看全站模型请求次数、Token、预留和已估算费用。仅真实后端提供 `GET /api/ai/usage`。每次调用前按消息与工具描述的 UTF-8 字节数加格式余量、最大输出量预留费用，收到用量后按输入与输出 Token 结算。费用以整数微元累计。未收到用量时保留预扣至当日结束。费率参考 [DeepSeek Flash 公开价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 的高峰时段、未命中缓存口径。切换服务或调价时请更新费率。预留和结算都属于估算，无法保证服务商账单的硬上限。
+
+登录、注册对通过格式校验的请求分别限流，超限返回 429 和 Retry-After。Compose 仅信任来自 frontend 服务且由 Nginx 覆写的 X-Real-IP。直接启动后端时默认使用连接来源。设置 AUTH_TRUSTED_PROXY_HOST 前请确认反代会覆盖这个请求头。已配置的 Redis 不可用时认证请求返回 503。
+
+## 预约对话与断线恢复
+
+[预约提示词](backend/app/services/booking_prompt.py) 供同步、流式对话和 live 评测共用。先分辨制度咨询、实时查询、预约和取消。实时事实来自工具，资料仅作参考。每轮最多发起一次草案请求，仍需用户点击确认。聊天框限制每条 4000 个字符，仅携带最近 9 组完整问答。后端按上下文预算移除最旧的完整轮次，保留当前提问和工具结果。如果当前轮本身超限，提示缩小查询范围。
+
+确认预约或取消时，数据库在同一事务中写入预约变更和回执。新表 ai_action_receipts 由后端启动时创建，需要建表权限。回执不保存完整确认码，随预约删除。断线后前端通过 `GET /api/ai/actions/{action_id}/receipt` 核对当前用户和会话版本的结果，不重复提交。查不到回执表示结果待核实，可稍后再查或查看我的预约。
+
 ## AI 评测与复现
 
 [评测结果及运行方法](docs/evaluation/README.md) · [工具明细](docs/evaluation/tools.md) · [检索复测](docs/evaluation/rag.md) · [独立复核](docs/evaluation/holdout/rag.md)
 
-本地工具回归通过 24/24。保持向量检索阈值 0.45，整理两篇知识文档后，同一批领域问题首位命中从 11/12 提升到 12/12，独立复核的 8 条领域问题和 2 条无关问题也通过。上述结果来自固定参数和本地向量检索。真实对话模型的工具选择、回答规则和首段文本耗时需单独执行 live 模式。
+本地工具回归通过 24/24，离线编排通过 20/20，检索复测通过 16/16，独立检索复核通过 10/10。这些测试使用固定输入或预设工具调用。
+
+v0.3.0 的 DeepSeek Flash 最后一轮完整评测使用评分器 v2.0.0，主集通过 39/39，预约助手专项通过 8/8，独立变体通过 4/5。各组分别计分。后续 v2.0.1 只对三条新回答做了同文复核。详见[各轮成绩及评分边界](docs/evaluation/README.md#v030)。
 
 ## 🧪 自动化测试与 CI
 
-本仓库配置了 [GitHub Actions CI](.github/workflows/ci.yml)，每次推送到 `main` 或发起 PR 时自动并行执行 3 个检查（见顶部实时 CI 徽章）：
-1. **Backend pytest (MySQL 8.0)**：拉起 MySQL 8.0 与 Redis，初始化演示数据，运行独立工具评测和核心后端测试（`pytest -v -m "not rag"`）；
-2. **Frontend Vite Build**：在 Node.js 22 下执行 `npm ci && npm test && npm run build`；
-3. **Docker Compose & Full-Stack Smoke**：校验 `docker compose config --quiet`，使用 Buildx 构建 `./backend`（CPU 版 PyTorch）与 `./frontend`（Node + Nginx）镜像（`push: false`），并实际启动 MySQL 8.0 + Redis + FastAPI + Vue/Nginx 全栈（无大模型 Key、`RAG_WARMUP_ON_STARTUP=false`）端到端验证 `/api/health`、前端首页、经 Nginx 登录演示账号 `student`、查询实验室、提交预约与取消预约闭环。
+向 main 推送或向 main 提交 PR 时，[CI](.github/workflows/ci.yml) 并行执行四项检查。
+
+1. 后端在 MySQL 8.0 和专用 Redis 上执行不含 RAG 的核心测试、工具回归和离线编排评测。
+2. 前端安装锁定依赖，运行单测与标准构建。
+3. Playwright 在桌面和手机视口验证演示版。
+4. Docker Compose 构建镜像并验证登录、预约与取消。
+
+[RAG 评测](.github/workflows/rag-eval.yml) 独立运行。参阅[版本验证记录](docs/DEVELOPMENT_PROGRESS.md)和[浏览器测试说明](frontend/e2e/README.md)。
+
+在独立测试终端中显式指定专用测试库 TEST_DATABASE_URL。确保 REDIS_URL 为空，TEST_REDIS_URL 仅指向专用测试实例。切勿在业务库运行测试。
 
 本地复现命令：
 
@@ -250,7 +293,7 @@ sequenceDiagram
 
 ```text
 smart-lab-booking-agent/
-├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Docker Compose 全栈冒烟）
+├── .github/workflows/ci.yml     # GitHub Actions 云端 CI（MySQL pytest + Vite build + Playwright + Docker Compose）
 ├── docker-compose.yml           # MySQL + Redis + FastAPI + Vue/Nginx 一键编排
 ├── backend/
 │   ├── app/                     # FastAPI 分层源码（api / schemas / services / models / dependencies / common / utils）

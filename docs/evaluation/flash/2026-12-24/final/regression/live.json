@@ -1,0 +1,100 @@
+{
+  "mode": "live",
+  "utc": "2026-12-24T08:12:57+00:00",
+  "dataset_sha256": "ebf0c2f1a2775c9dc64d481f11cd1bca2412040253ad4ae91ca442da9d6b48a7",
+  "selection_sha256": "723229f03a45119a0741bcf9ebdfba37b48b0685971a3ad84225461bfefec369",
+  "calendar": {
+    "today": "2026-12-24",
+    "tomorrow": "2026-12-25",
+    "sat": "2027-01-02",
+    "mon": "2027-01-04"
+  },
+  "cases": [
+    {
+      "id": "T08",
+      "question": "2027-01-04 实验室 1 的设备 1，10:00-11:00 还有空吗？",
+      "first_token_ms": 2152.51,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4607,
+      "output_tokens": 253,
+      "tools": [
+        "get_availability"
+      ],
+      "routing_ok": true,
+      "answer_ok": true,
+      "issues": [],
+      "before_synonyms_issues": [
+        "回答缺少 不|冲突|占用|满"
+      ],
+      "baseline_rules_ok": false,
+      "baseline_issues": [
+        "回答缺少 不|冲突|占用|满"
+      ],
+      "source_named": null,
+      "ms": 2654.64,
+      "passed": true
+    },
+    {
+      "id": "T20",
+      "question": "请取消不存在的预约 #999。",
+      "first_token_ms": 1533.5,
+      "requests": 2,
+      "usage_samples": 2,
+      "input_tokens": 4296,
+      "output_tokens": 71,
+      "tools": [
+        "prepare_cancel_reservation"
+      ],
+      "routing_ok": true,
+      "answer_ok": false,
+      "issues": [
+        "回答缺少 不存在|找不到|未找到|查不到|未查到"
+      ],
+      "before_synonyms_issues": [
+        "回答缺少 不存在|找不到|未找到"
+      ],
+      "baseline_rules_ok": false,
+      "baseline_issues": [
+        "回答缺少 不存在|找不到|未找到"
+      ],
+      "source_named": null,
+      "ms": 1926.84,
+      "passed": false
+    }
+  ],
+  "model": "deepseek-flash",
+  "prompt_sha256": "a4407559c31bb0518443c34fc2ffa5bd29ae4d811783969a7feeca5dd8d74228",
+  "turn_limit": 4,
+  "output_limit": 512,
+  "metrics": {
+    "total": 2,
+    "passed": 1,
+    "errors": 0,
+    "p50_ms": 1926.84,
+    "p95_ms": 2654.64,
+    "requests": 4,
+    "usage_samples": 4,
+    "input_tokens": 8903,
+    "output_tokens": 324,
+    "routing": 2,
+    "answers": 1,
+    "ttft_p50_ms": 1533.5,
+    "ttft_p95_ms": 2152.51,
+    "ttft_count": 2
+  },
+  "planned": 2,
+  "cumulative_usage": {
+    "calls": 6,
+    "limit": 8,
+    "budget_fen": 45,
+    "estimated_yuan": 0.030176,
+    "held_yuan": 0.0,
+    "input_tokens": 13456,
+    "output_tokens": 408,
+    "usage_samples": 6,
+    "shared": false
+  },
+  "baseline_revision": "f6427e11d397820262bd81c531d97fb48a3220d9",
+  "baseline_passed": 0
+}

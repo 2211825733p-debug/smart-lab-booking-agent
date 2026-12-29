@@ -7,6 +7,7 @@
  */
 import { ref } from 'vue'
 import { getUserInfo, logout, setToken, setUserInfo } from './auth'
+import { clearUserSessions } from './chatHistory'
 
 // 模块级响应式变量：项目启动时先从 localStorage 恢复上次登录的用户信息
 const userInfo = ref(getUserInfo())
@@ -25,8 +26,11 @@ export function useUser() {
     userInfo.value = user
   }
 
-  /** 退出登录或 401 失效时调用：同时清空 localStorage 与内存里的响应式状态 */
+  /** 退出登录或 401 失效时调用：同时清空本地会话缓存、localStorage 与响应式状态 */
   function clearLoginData() {
+    if (userInfo.value?.id != null) {
+      clearUserSessions(userInfo.value.id)
+    }
     logout()
     userInfo.value = null
   }

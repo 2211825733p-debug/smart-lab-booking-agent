@@ -76,48 +76,153 @@ def get_embedding_fn():
     return _embedding_fn
 
 
+def _split_long_segment(text: str, max_chars: int, overlap_chars: int) -> list[str]:
+    """按段落/句子边界切分超长文本，并保留指定字符数重叠避免上下文在断点丢失。"""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return [cleaned] if cleaned else []
+
+    parts: list[str] = []
+    start = 0
+    step = max(1, max_chars - overlap_chars)
+    while start < len(cleaned):
+        end = min(len(cleaned), start + max_chars)
+        if end < len(cleaned):
+            # 优先在句号/换行/分号等自然语义边界断句
+            boundary = max(
+                cleaned.rfind("\n", start + step // 2, end),
+                cleaned.rfind("。", start + step // 2, end),
+                cleaned.rfind("；", start + step // 2, end),
+            )
+            if boundary > start:
+                end = boundary + 1
+        chunk = cleaned[start:end].strip()
+        if chunk:
+            parts.append(chunk)
+        if end >= len(cleaned):
+            break
+        start = max(start + 1, end - overlap_chars)
+    return parts
+
+
+def split_markdown_chunks(
+    text: str,
+    *,
+    max_chars: int = 420,
+    overlap_chars: int = 60,
+) -> list[str]:
+    """
+    Markdown 标题感知语义切分：
+    - 若整篇规章文档清洗后 <= max_chars，保留为 1 个完整语义块，避免短文档过度碎片化；
+    - 若超过 max_chars，先按 ## / ### 二三级标题拆章，再对超长章节做带 overlap_chars 的滑窗切分，
+      并为每个分块自动补回文档与章节标题前缀，确保向量检索时不丢失语义主体。
+    """
+    normalized = "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").splitlines()).strip()
+    if not normalized:
+        return []
+    if len(normalized) <= max_chars:
+        return [normalized]
+
+    doc_title = ""
+    sections: list[tuple[str, list[str]]] = []
+    current_heading = ""
+    current_lines: list[str] = []
+
+    for line in normalized.splitlines():
+        if line.startswith("# ") and not doc_title:
+            doc_title = line.strip()
+            continue
+        if line.startswith("## ") or line.startswith("### "):
+            if current_lines:
+                sections.append((current_heading, current_lines))
+            current_heading = line.strip()
+            current_lines = []
+            continue
+        current_lines.append(line)
+
+    if current_lines:
+        sections.append((current_heading, current_lines))
+
+    chunks: list[str] = []
+    for heading, lines in sections:
+        body = "\n".join(lines).strip()
+        if not body:
+            continue
+        prefix_parts = [p for p in (doc_title, heading) if p]
+        prefix = "\n".join(prefix_parts) + ("\n" if prefix_parts else "")
+        available = max(80, max_chars - len(prefix))
+        for piece in _split_long_segment(body, available, min(overlap_chars, available // 3)):
+            chunks.append(f"{prefix}{piece}".strip())
+
+    return chunks or [normalized]
+
+
 def _sync_kb_documents(col: Collection) -> None:
     """
-    按文件内容 MD5 与 ChromaDB 做增量同步：
-    - 新增或内容发生变化的 `.md` 文件 -> 自动 upsert 重新向量化入库；
-    - 磁盘上已删除的 `.md` 文件 -> 自动从向量库移除；
+    按文件 doc_stem + 内容 MD5 与 ChromaDB 做分块级增量同步：
+    - 新增或内容发生变化的 `.md` 文件 -> 先清除该文件旧分块，再 upsert 新分块；
+    - 磁盘上已删除的 `.md` 文件 -> 自动从向量库移除其全部旧分块；
     - 未发生任何变化的文件 -> 跳过，0 额外计算开销！
     """
     existing = col.get(include=["metadatas"])
     existing_ids = existing.get("ids") or []
     existing_metas = existing.get("metadatas") or []
-    existing_md5_map: dict[str, str] = {
-        doc_id: (meta or {}).get("md5", "")
-        for doc_id, meta in zip(existing_ids, existing_metas)
-    }
 
-    disk_ids: set[str] = set()
+    # 记录每篇文档在向量库里已有的 chunk_id 列表及 md5
+    existing_by_stem: dict[str, list[tuple[str, str]]] = {}
+    for cid, meta in zip(existing_ids, existing_metas):
+        stem = (meta or {}).get("doc_stem") or cid.split("#", 1)[0]
+        md5 = (meta or {}).get("md5", "")
+        existing_by_stem.setdefault(stem, []).append((cid, md5))
+
+    disk_stems: set[str] = set()
+    stale_ids: list[str] = []
     upsert_ids: list[str] = []
     upsert_docs: list[str] = []
-    upsert_metas: list[dict[str, str]] = []
+    upsert_metas: list[dict[str, str | int]] = []
 
     for path in sorted(KB_DIR.glob("*.md")):
         text = path.read_text(encoding="utf-8").strip()
         if not text:
             continue
-        doc_id = path.stem
-        disk_ids.add(doc_id)
+        doc_stem = path.stem
+        disk_stems.add(doc_stem)
         md5 = _file_md5(text)
-        # 仅当新文档或内容哈希发生变化时才重新算向量
-        if existing_md5_map.get(doc_id) != md5:
-            upsert_ids.append(doc_id)
-            upsert_docs.append(text)
-            upsert_metas.append({"source": path.name, "md5": md5})
 
-    # 清理已被删除的旧文档向量
-    removed_ids = [doc_id for doc_id in existing_ids if doc_id not in disk_ids]
-    if removed_ids:
-        col.delete(ids=removed_ids)
-        logger.info("RAG 知识库已清理已删除文档：%s", removed_ids)
+        prev_chunks = existing_by_stem.get(doc_stem, [])
+        if prev_chunks and all(chunk_md5 == md5 for _, chunk_md5 in prev_chunks):
+            continue
+
+        # 内容发生变化时先清理旧分块（防止长文档改短后残留幽灵旧块）
+        if prev_chunks:
+            stale_ids.extend(cid for cid, _ in prev_chunks)
+
+        chunks = split_markdown_chunks(text)
+        for idx, chunk_text in enumerate(chunks):
+            cid = doc_stem if len(chunks) == 1 else f"{doc_stem}#{idx}"
+            upsert_ids.append(cid)
+            upsert_docs.append(chunk_text)
+            upsert_metas.append(
+                {
+                    "source": path.name,
+                    "doc_stem": doc_stem,
+                    "md5": md5,
+                    "chunk_index": idx,
+                }
+            )
+
+    # 清理已被删除的旧文档分块
+    for stem, entries in existing_by_stem.items():
+        if stem not in disk_stems:
+            stale_ids.extend(cid for cid, _ in entries)
+
+    if stale_ids:
+        col.delete(ids=stale_ids)
+        logger.info("RAG 知识库已清理过期/已删除分块：%s", stale_ids)
 
     if upsert_ids:
         col.upsert(ids=upsert_ids, documents=upsert_docs, metadatas=upsert_metas)
-        logger.info("RAG 知识库已增量更新 %d 篇文档：%s", len(upsert_ids), upsert_ids)
+        logger.info("RAG 知识库已增量更新 %d 个分块：%s", len(upsert_ids), upsert_ids)
 
 
 def get_collection() -> Collection:
@@ -196,16 +301,19 @@ def search_docs(
     metas = (res.get("metadatas") or [[]])[0]
     distances = (res.get("distances") or [[]])[0]
 
-    hits: list[dict[str, Any]] = []
+    # 按来源文档去重，保留每篇文档得分最高的分块（避免同一长文档多个分块占满 Top-K）
+    best_by_source: dict[str, dict[str, Any]] = {}
     for doc, meta, dist in zip(docs, metas, distances):
         # 在 cosine 距离空间下：cosine_similarity = 1 - cosine_distance（范围约 0~1，越接近 1 越相关）
         score = round(1.0 - float(dist), 4)
         if score < min_score:
             continue
         source = (meta or {}).get("source") or "未知文档"
-        hits.append({"source": source, "score": score, "content": doc})
+        prev = best_by_source.get(source)
+        if prev is None or score > prev["score"]:
+            best_by_source[source] = {"source": source, "score": score, "content": doc}
 
-    hits.sort(key=lambda item: item["score"], reverse=True)
+    hits = sorted(best_by_source.values(), key=lambda item: item["score"], reverse=True)
     return hits[:top_k]
 
 

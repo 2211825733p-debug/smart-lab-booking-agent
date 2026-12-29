@@ -31,6 +31,7 @@ from app.config import UPLOAD_DIR, settings, validate_runtime_security
 from app.database import Base, engine
 
 # 必须导入所有 ORM 模型，否则 Base.metadata.create_all 无法感知这些表结构！
+from app.models.ai_receipt import AIReceipt  # noqa: F401
 from app.models.equipment import Equipment  # noqa: F401
 from app.models.lab import Lab  # noqa: F401
 from app.models.reservation import Reservation  # noqa: F401
@@ -41,10 +42,21 @@ from app.services.reservation_service import run_expire_scan
 logger = logging.getLogger("uvicorn.error")
 
 
+def _ensure_index(inspector, table_name: str, index_name: str, columns: list[str]) -> None:
+    """幂等补齐存量表复合索引，避免老版本升级后缺索引导致全表扫描。"""
+    existing = {idx["name"] for idx in inspector.get_indexes(table_name)}
+    if index_name in existing:
+        return
+    cols_sql = ", ".join(columns)
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE INDEX {index_name} ON {table_name} ({cols_sql})"))
+    logger.info("已为存量 %s 表自动补充索引 %s (%s)", table_name, index_name, cols_sql)
+
+
 def ensure_schema_columns() -> None:
     """
-    轻量幂等列补齐：对已存在的老表自动补充新增列（例如 users.token_version），
-    避免从旧版本升级时因 create_all 不改已有表结构而缺列报错。
+    轻量幂等列与索引补齐：对已存在的老表自动补充新增列与复合索引，
+    避免从旧版本升级时因 create_all 不改已有表结构而缺列报错或慢查询。
     """
     inspector = sa_inspect(engine)
     if inspector.has_table("users"):
@@ -57,6 +69,37 @@ def ensure_schema_columns() -> None:
                     )
                 )
             logger.info("已为存量 users 表自动补充 token_version 列")
+
+    if inspector.has_table("equipments"):
+        _ensure_index(inspector, "equipments", "ix_equipments_lab_status", ["lab_id", "status"])
+
+    if inspector.has_table("reservations"):
+        res_cols = {col["name"] for col in inspector.get_columns("reservations")}
+        if "audit_remark" not in res_cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE reservations ADD COLUMN audit_remark VARCHAR(255) NULL COMMENT '管理员审核备注/拒绝原因'"
+                    )
+                )
+            logger.info("已为存量 reservations 表自动补充 audit_remark 列")
+        _ensure_index(
+            inspector, "reservations", "ix_reservations_lab_date_status", ["lab_id", "date", "status"]
+        )
+        _ensure_index(
+            inspector, "reservations", "ix_reservations_eq_date_status", ["equipment_id", "date", "status"]
+        )
+        _ensure_index(
+            inspector, "reservations", "ix_reservations_user_status", ["user_id", "status"]
+        )
+        _ensure_index(
+            inspector, "reservations", "ix_reservations_status_date_end", ["status", "date", "end_time"]
+        )
+
+    if inspector.has_table("ai_action_receipts"):
+        _ensure_index(
+            inspector, "ai_action_receipts", "ix_ai_receipts_user_tv", ["user_id", "token_version"]
+        )
 
 
 async def _warmup_rag_background() -> None:
@@ -119,7 +162,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="智能实验室预约系统 API",
     description="基于 FastAPI + LangGraph 的智能实验室预约系统后端接口",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 

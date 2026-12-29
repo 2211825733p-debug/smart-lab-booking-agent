@@ -211,6 +211,10 @@ def test_server_side_action_confirmation_gate_and_sse_stream():
         ok_res = next(response for response in responses if response["code"] == 200)
         res_id = ok_res["data"]["reservation"]["id"]
         created_ids.append(res_id)
+        receipt_path = f"/api/ai/actions/{action_id}/receipt"
+        own = asgi_request("GET", receipt_path, token=stu_token)[2]["data"]
+        assert own["confirmed"] and own["reservation_id"] == res_id
+        assert asgi_request("GET", receipt_path, token=adm_token)[2]["data"] == {"confirmed": False}
 
         # 关键断言 4：重放同一 action_id -> 已被原子消费，返回 404 防止重复提交！
         _, _, replay_res = asgi_request("POST", f"/api/ai/actions/{action_id}/confirm", token=stu_token)
@@ -245,6 +249,25 @@ def test_rag_chinese_semantic_recall_and_noise_rejection():
 
     # 无关闲聊应被 0.45 门槛拦截
     assert kb_service.search("今天中午吃红烧肉还是麻辣烫？") == ""
+
+
+def test_rag_markdown_chunking_and_source_dedup():
+    """验证长 Markdown 按标题语义切分带重叠，短文档保持完整不碎片化。"""
+    short_doc = "# 短文档\n内容简短完整。"
+    assert kb_service.split_markdown_chunks(short_doc) == [short_doc]
+
+    long_doc = (
+        "# 实验室总则\n\n"
+        "## 第一章 入室规范\n"
+        + ("进入实验室必须穿戴实验服和护目镜。" * 25)
+        + "\n\n## 第二章 设备维护\n"
+        + ("发现仪器异常应立即停止使用并联系管理员报修。" * 25)
+    )
+    chunks = kb_service.split_markdown_chunks(long_doc, max_chars=240, overlap_chars=40)
+    assert len(chunks) >= 3
+    assert any("第一章 入室规范" in c for c in chunks)
+    assert any("第二章 设备维护" in c for c in chunks)
+    assert all(c.startswith("# 实验室总则") for c in chunks)
 
 
 def test_rag_rebuilds_for_a_different_embedding_model(tmp_path, monkeypatch):
