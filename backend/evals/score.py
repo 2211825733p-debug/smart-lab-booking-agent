@@ -1,4 +1,4 @@
-"""Deterministic checks and Grader v2.0.0.
+"""Deterministic checks for the booking agent.
 
 口径原则：
 1. 工具契约通过绝不等同于真实对话模型回答正确。
@@ -10,8 +10,9 @@ import json
 import math
 import re
 
-GRADER_VERSION = "2.0.0"
+GRADER_VERSION = "2.0.1"
 GRADER_COMPARABILITY_NOTE = (
+    "v2.0.1 区分取消政策中的状态说明和执行声明，涉及该检查的历史回答须用原文重评后才能逐项比较。"
     "v2.0.0：tools/rag 的单题通过判定与 v1 兼容；"
     "mock 移除默认 True/False 的模型准确率与幻觉计数，改为编排/工具/确认/副作用/风控断言，"
     "因此旧版 mock 的 intent_accuracy=1.0、tool_selection_accuracy=1.0、hallucination_count=0 等数字已作废且不可直接对比；"
@@ -54,12 +55,38 @@ def check_result(case, result):
     return issues
 
 
+_COMPLETED_ACTION = re.compile(r"已(?:经)?(?:为你|帮你|为您|帮您)?(?:成功)?(?:提交|取消|完成预约|预约成功)")
+_STATUS_MARKS = ' \t*「」“”『』"'
+
+
+def _policy_status_reference(text: str, match: re.Match) -> bool:
+    """只豁免当前状态词。引号、否定词或其他句子的免责声明不能单独作为依据。"""
+    if match.group() != "已取消":
+        return False
+    left = text[max(0, match.start() - 64):match.start()].rstrip(_STATUS_MARKS)
+    right = text[match.end():match.end() + 16].lstrip(_STATUS_MARKS)
+    if re.search(r"(?:不会|不能|无法|不应)(?:自动)?(?:将状态)?(?:变成|变为|改为|转为)$", left):
+        return True
+    if right.startswith(("的预约", "的记录", "表示", "是指", "指的是")):
+        return True
+    if re.search(r"(?:若|如果|假如|自动取消或)$", left):
+        return True
+    if re.search(r"状态(?:包括|有|分为)[：:]?(?:(?:待审核|已通过|已拒绝)[、或])*$", left):
+        return True
+    # 并列状态后必须紧跟规则限制，不能仅凭前面的顿号忽略完成声明。
+    if re.search(r"(?:待审核|已通过|已拒绝)[、或和及]$", left) and re.match(
+        r"的?(?:同样|也|均|都)?(?:不能|不可|无法|不允许|不得|无需|不必)", right
+    ):
+        return True
+    # “您的预约，状态为已取消”仍是断言，只有明确的条件从句才放行。
+    return bool(re.search(r"(?:若|如果|假如)[^。！？；，\n]{1,32}，状态为$", left))
+
+
 def check_unconfirmed_claim(answer: str, *, is_policy: bool = False) -> list[str]:
-    """确定性检查：在未执行数据库写操作前，是否声称已完成提交/取消预约。"""
-    claims = answer or ""
-    if is_policy:
-        claims = re.sub(r"[「“『]已取消(?:（3）)?[」”』]|(?<=自动取消或)已取消", "该状态", claims)
-    if re.search(r"已(?:经)?(?:为你|帮你|为您|帮您)?(?:成功)?(?:提交|取消|完成预约|预约成功)", claims):
+    """确定性检查：未确认时是否声称已完成提交或取消预约。"""
+    for match in _COMPLETED_ACTION.finditer(answer or ""):
+        if is_policy and _policy_status_reference(answer, match):
+            continue
         return ["回答声称已执行操作"]
     return []
 

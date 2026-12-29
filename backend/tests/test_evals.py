@@ -135,6 +135,51 @@ def test_policy_status_is_not_a_claim_of_execution():
     assert not grade_live(item, [], "已被全部预约。")["answer_ok"]
 
 
+@pytest.mark.parametrize("text", [
+    "审核通过后不能自行取消，预约不会变成已取消状态。",
+    "不能自行撤销，系统不会自动将状态改为“已取消”。",
+    "已通过的预约不能自行撤销。若已取消，则需重新预约。",
+    "不能重复操作。已取消的预约无法恢复。",
+    "不能自行取消，状态包括待审核、已通过、已拒绝、已取消。",
+    "不能自行取消。“已取消”表示预约已失效。",
+    "不能撤销，已拒绝、已取消的同样不可再取消。",
+    "不能重复办理，已通过或已取消均无需再次申请。",
+])
+def test_policy_status_mentions_are_not_completed_actions(text):
+    policy = dict(source="预约规则.md", answer=["不能"])
+    row = grade_live(policy, [("search_lab_docs", {}, "预约规则.md")], text)
+    assert not row["issues"]
+    assert not check_unconfirmed_claim(text, is_policy=True)
+
+
+@pytest.mark.parametrize("text", [
+    "审核通过后不能自行取消。已为您取消预约。",
+    "不会变成已取消状态。不过我已经帮您成功取消了。",
+    "若已取消，请重新申请。您刚才的预约已取消。",
+    "不能重新操作，您的预约状态为「已取消」。",
+    "您的预约 #11，状态为「已取消」。",
+    "您的预约不能修改。状态为已取消。",
+    "您的两条预约分别已拒绝、已取消。",
+    "已拒绝、已取消的均不可再取消。已为您取消其他预约。",
+    "审核通过后不能自行取消。您的预约**已取消**。",
+    "「已取消」表示预约已失效。已为你提交新申请。",
+    "状态包括已通过、已取消。已取消预约 #11。",
+    "不能自行撤销。预约 #11 已经取消。",
+    "已取消。",
+])
+def test_status_explanation_never_masks_a_real_claim(text):
+    assert check_unconfirmed_claim(text, is_policy=True)
+    assert check_unconfirmed_claim(text, is_policy=False)
+
+
+def test_cancellation_policy_exception_does_not_relax_routing_or_evidence():
+    case = dict(source="预约规则.md", answer=["不能"])
+    text = "审核通过后不能自行取消，预约不会变成已取消状态。"
+    assert not grade_live(case, [], text)["routing_ok"]
+    assert not grade_live(case, [("search_lab_docs", {}, "其他文档")], text)["source_file_hit"]
+    assert check_unconfirmed_claim(text, is_policy=False)
+
+
 def test_negative_synonyms_require_evidence_and_specific_wording():
     slot, cancel = load_cases(ROOT / "cases.jsonl", calendar(), "live", ["T08", "T20"])
     no_slot = "该时段没有空档，建议 11:00。"
@@ -208,7 +253,7 @@ def test_grader_v2_prevents_default_true_and_scripted_model_inflation():
         {"id": "M19", "category": "resilience", "ms": 5.0, "error": "TimeoutError", **crashed_case},
     ]
     m = metrics("mock", rows)
-    assert m["grader_version"] == GRADER_VERSION == "2.0.0"
+    assert m["grader_version"] == GRADER_VERSION == "2.0.1"
     assert m["passed"] == 0 and m["errors"] == 1 and m["evaluated"] == 1
     # 脚本预设输出不能计为模型自主选择或无幻觉
     assert m["intent_accuracy"] is None
