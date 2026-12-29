@@ -291,27 +291,33 @@ def search_docs(
     # 小查询仍多取几个候选，同时允许调用方请求超过 5 篇文档。
     candidate_limit = min(max(5, top_k), total_docs)
     query_with_instruction = f"{BGE_QUERY_INSTRUCTION}{cleaned_query}"
-    res = col.query(
-        query_texts=[query_with_instruction],
-        n_results=candidate_limit,
-        include=["documents", "metadatas", "distances"],
-    )
-
-    docs = (res.get("documents") or [[]])[0]
-    metas = (res.get("metadatas") or [[]])[0]
-    distances = (res.get("distances") or [[]])[0]
-
-    # 按来源文档去重，保留每篇文档得分最高的分块（避免同一长文档多个分块占满 Top-K）
+    # Chroma 返回的是分块。若一份长文占满候选，排除已命中的来源后补查。
     best_by_source: dict[str, dict[str, Any]] = {}
-    for doc, meta, dist in zip(docs, metas, distances):
-        # 在 cosine 距离空间下：cosine_similarity = 1 - cosine_distance（范围约 0~1，越接近 1 越相关）
-        score = round(1.0 - float(dist), 4)
-        if score < min_score:
-            continue
-        source = (meta or {}).get("source") or "未知文档"
-        prev = best_by_source.get(source)
-        if prev is None or score > prev["score"]:
-            best_by_source[source] = {"source": source, "score": score, "content": doc}
+    while len(best_by_source) < top_k:
+        before = len(best_by_source)
+        where = {"source": {"$nin": list(best_by_source)}} if before else None
+        res = col.query(
+            query_texts=[query_with_instruction],
+            n_results=candidate_limit,
+            where=where,
+            include=["documents", "metadatas", "distances"],
+        )
+        docs = (res.get("documents") or [[]])[0]
+        metas = (res.get("metadatas") or [[]])[0]
+        distances = (res.get("distances") or [[]])[0]
+        for doc, meta, dist in zip(docs, metas, distances):
+            score = round(1.0 - float(dist), 4)
+            if score < min_score:
+                continue
+            source = (meta or {}).get("source") or "未知文档"
+            prev = best_by_source.get(source)
+            if prev is None or score > prev["score"]:
+                best_by_source[source] = {"source": source, "score": score, "content": doc}
+
+        # 候选按距离升序排列。已到末尾、低于阈值或没有新来源时，不再查询。
+        if (len(best_by_source) == before or len(docs) < candidate_limit
+                or len(docs) == total_docs or round(1.0 - float(distances[-1]), 4) < min_score):
+            break
 
     hits = sorted(best_by_source.values(), key=lambda item: item["score"], reverse=True)
     return hits[:top_k]
@@ -323,8 +329,10 @@ def search(query: str, top_k: int = 2, min_score: float = 0.45) -> str:
     若无命中（例如闲聊“你好”），返回空字符串，绝不强行注入噪声文档！
     """
     hits = search_docs(query=query, top_k=top_k, min_score=min_score)
-    if not hits:
-        return ""
+    return format_hits(hits)
 
+
+def format_hits(hits: list[dict[str, Any]]) -> str:
+    """复用同一次检索的结果，避免为展示来源重复计算向量。"""
     parts = [f"【资料来源：{hit['source']}（相关度 {hit['score']:.2f}）】\n{hit['content']}" for hit in hits]
     return "\n\n".join(parts)

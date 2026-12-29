@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
+import { demoPolicyAnswer } from '../src/demo/policyAnswers.js'
 import {
   handleDemoAxiosRequest,
   handleDemoChatStream,
@@ -126,12 +127,87 @@ test('past bookings are released while equipment with bookings is protected', as
   assert.equal((await request('delete', '/api/equipment/5', undefined, adminHeaders)).code, 400)
 })
 
-test('the lab rules shortcut shows rules instead of listing labs', async () => {
-  const tools = []
-  await chat('化学实验室周末开不开门？能不能带零食进去？', (event) => {
-    if (event.type === 'tool_start') tools.push(event.name)
-  })
-  assert.deepEqual(tools, ['search_lab_kb'])
+test('the rules shortcut answers both topics with their own sources', async () => {
+  const events = []
+  await chat('化学实验室周末开不开门？能不能带零食进去？', (event) => events.push(event))
+  const text = events
+    .filter((e) => e.type === 'token')
+    .map((e) => e.content)
+    .join('')
+  assert.deepEqual(
+    events.filter((e) => e.type === 'tool_start').map((e) => e.name),
+    ['search_lab_docs']
+  )
+  assert.deepEqual(events.find((e) => e.type === 'tool_end').sources, ['安全规范', '开放时间'])
+  assert.match(text, /周末不开放/)
+  assert.match(text, /禁止带入零食/)
+  assert.doesNotMatch(text, /精密光学|待审核|取消/)
+})
+
+test('a cancellation policy question never generates a cancellation draft', async () => {
+  const events = []
+  const before = readDatabase()
+  await chat('我的预约审核通过后还能自己取消吗？', (event) => events.push(event))
+  const text = events
+    .filter((e) => e.type === 'token')
+    .map((e) => e.content)
+    .join('')
+  assert.match(text, /审核通过后不能自行取消/)
+  assert.doesNotMatch(text, /零食|周末/)
+  assert.deepEqual(events.find((e) => e.type === 'tool_end').sources, ['预约规则'])
+  assert.ok(!events.some((e) => e.type === 'action_confirm'))
+  assert.deepEqual(readDatabase().pendingActions, before.pendingActions)
+})
+
+test('negative requests and questions never create a pending action', async () => {
+  const before = readDatabase()
+  for (const prompt of [
+    '我不想取消预约 #1',
+    '请不要帮我取消预约 #1',
+    '我想了解取消预约 #1',
+    '我只是问问，先别帮我预约明天 09:00-10:00 的物理实验室',
+    '预约明天 09:00-10:00 的物理实验室，先别提交'
+  ]) {
+    const events = []
+    await chat(prompt, (event) => events.push(event))
+    assert.ok(
+      !events.some((e) => e.name?.startsWith('prepare_') || e.type === 'action_confirm'),
+      prompt
+    )
+    assert.ok(
+      events.some((e) => e.type === 'token'),
+      prompt
+    )
+  }
+  assert.deepEqual(readDatabase().pendingActions, before.pendingActions)
+  assert.deepEqual(readDatabase().reservations, before.reservations)
+})
+
+test('questions about a complete time range only query availability', async () => {
+  const before = readDatabase().pendingActions
+  for (const prompt of [
+    '明天 09:00-10:00 的物理实验室能预约吗？',
+    '只查一下明天 09:00-10:00 的物理实验室能不能预约，暂时不要提交'
+  ]) {
+    const tools = []
+    await chat(prompt, (event) => {
+      if (event.type === 'tool_start') tools.push(event.name)
+    })
+    assert.deepEqual(tools, ['get_availability'], prompt)
+  }
+  assert.deepEqual(readDatabase().pendingActions, before)
+})
+
+test('demo rules separate known topics, unknown policy and normal actions', () => {
+  assert.deepEqual(demoPolicyAnswer('设备坏了怎么报修？要戴手套吗？').sources, ['安全规范'])
+  assert.match(demoPolicyAnswer('维修中的设备能约吗？').text, /暂不可预约/)
+  assert.match(demoPolicyAnswer('周六计算机实验室几点关门？').text, /17:00/)
+  assert.match(demoPolicyAnswer('待审核过期怎么办？').text, /自动取消/)
+  assert.deepEqual(demoPolicyAnswer('实验室停车规则是什么？').sources, [])
+  assert.match(demoPolicyAnswer('包场后别人还能约设备吗？').text, /不能单独预约/)
+  assert.deepEqual(demoPolicyAnswer('不要取消预约 #1，只问规则').sources, ['预约规则'])
+  assert.equal(demoPolicyAnswer('帮我取消预约 #1'), null)
+  assert.equal(demoPolicyAnswer('物理实验室周末有空档吗？'), null)
 })
 
 test('audit rejection records optional audit_remark and blocks approving disabled equipment', async () => {

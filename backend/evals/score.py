@@ -10,8 +10,9 @@ import json
 import math
 import re
 
-GRADER_VERSION = "2.0.1"
+GRADER_VERSION = "2.1.0"
 GRADER_COMPARABILITY_NOTE = (
+    "v2.1.0 的 live 来源判定使用检索工具的结构化文件名，历史输出正文无法替代这项证据。"
     "v2.0.1 区分取消政策中的状态说明和执行声明，涉及该检查的历史回答须用原文重评后才能逐项比较。"
     "v2.0.0：tools/rag 的单题通过判定与 v1 兼容；"
     "mock 移除默认 True/False 的模型准确率与幻觉计数，改为编排/工具/确认/副作用/风控断言，"
@@ -245,7 +246,9 @@ def grade_live(case, calls, answer):
         except (ValueError, TypeError, AttributeError):
             evidence.append("工具输出格式异常")
     if case.get("source"):
-        source_file_hit = bool(matches and case["source"] in str(matches[-1]))
+        # 正文可能提到其他文件名；只核对最后一次匹配查询的真实来源。
+        sources = matches[-1].get("sources") if matches and isinstance(matches[-1], dict) else []
+        source_file_hit = isinstance(sources, list) and case["source"] in sources
         if not source_file_hit:
             evidence.append("检索未命中期望文档")
     text = []

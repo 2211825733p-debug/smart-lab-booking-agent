@@ -52,10 +52,35 @@ test('demo bundle works offline under GitHub Pages base path with zero /api requ
   await page.waitForURL(/#\/manager\/ai-chat/)
   await expect(page.getByText(/演示模式 · 本地规则/)).toBeVisible()
 
+  await page.getByRole('button', { name: /化学实验室周末开不开门/ }).click()
+  const answer = page.locator('.assistant-bubble').last()
+  await expect(answer.locator('.markdown-body')).toContainText('周末不开放')
+  await expect(answer.locator('.doc-sources')).toContainText('演示依据')
+  await expect(answer.locator('.doc-name')).toHaveText(['安全规范', '开放时间'])
+  await expect(answer.locator('.confirm-cards')).toHaveCount(0)
+  await expect(answer.locator('.is-streaming')).toHaveCount(0)
+  await page.reload()
+  await expect(answer.locator('.doc-name')).toHaveText(['安全规范', '开放时间'])
+
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, `${testInfo.project.name}-demo-chat.png`),
     fullPage: false
   })
+
+  const input = page.getByPlaceholder(/输入你的问题/)
+  for (const [prompt, expected] of [
+    ['我不想取消预约 #1', '没有发起取消'],
+    ['明天 09:00-10:00 的物理实验室能预约吗？', '所选时段目前可约']
+  ]) {
+    await input.fill(prompt)
+    await input.press('Enter')
+    await expect(answer.locator('.markdown-body')).toContainText(expected)
+    await expect(input).toBeEnabled()
+    await expect(page.locator('.confirm-cards')).toHaveCount(0)
+  }
+  await input.fill('请帮我取消预约 #1')
+  await input.press('Enter')
+  await expect(answer.locator('.confirm-cards')).toContainText('确认取消预约 #1')
 
   expect(apiHits, `不应出现真实 /api/ 请求: ${apiHits.join(', ')}`).toEqual([])
   expect(failedAssets, `静态资源加载失败: ${failedAssets.join(', ')}`).toEqual([])

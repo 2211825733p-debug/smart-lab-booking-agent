@@ -157,6 +157,11 @@
               v-html="renderMarkdown(msg.content)"
             />
 
+            <div v-if="msg.sources?.length && msg.content" class="doc-sources">
+              <span>{{ isDemoMode ? '演示依据' : '本次查阅' }}</span>
+              <span v-for="source in msg.sources" :key="source" class="doc-name">{{ source }}</span>
+            </div>
+
             <!-- 服务端二次确认卡片区（只有用户亲自点击「确认执行」调鉴权接口，后端才会真正写库！） -->
             <div v-if="msg.pendingActions?.length" class="confirm-cards">
               <div
@@ -502,6 +507,7 @@ const sendMessage = async (presetText) => {
     model: '',
     statusText: '正在思考...',
     steps: [],
+    sources: [],
     stepsExpanded: true,
     pendingActions: [],
     streaming: true,
@@ -532,6 +538,13 @@ const sendMessage = async (presetText) => {
           if (targetStep) {
             targetStep.status = 'done'
             targetStep.preview = evt.preview || ''
+          }
+          if (evt.name === 'search_lab_docs' && Array.isArray(evt.sources)) {
+            for (const source of evt.sources) {
+              if (typeof source === 'string' && source && !assistantMsg.sources.includes(source)) {
+                assistantMsg.sources.push(source)
+              }
+            }
           }
           assistantMsg.statusText = '正在整理回复...'
         } else if (evt.type === 'action_confirm') {
@@ -935,6 +948,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   word-break: break-all;
+}
+
+.doc-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: #586779;
+}
+.doc-name {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #edf4fc;
+  color: #285782;
 }
 
 .typing-placeholder {

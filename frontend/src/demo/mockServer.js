@@ -9,9 +9,16 @@
  *    管理员单向审核状态机，以及 AI 写操作二次确认卡片交互逻辑。
  */
 
-import { cancellationTarget, hoursError, parseBookingIntent, peakUsage } from './bookingRules.js'
+import {
+  cancellationTarget,
+  hoursError,
+  parseBookingIntent,
+  peakUsage,
+  requestedDraft
+} from './bookingRules.js'
 
 import { availability, describeOptions } from './availability.js'
+import { demoPolicyAnswer } from './policyAnswers.js'
 
 const ACTION_TTL = 300
 const STORAGE_KEY = 'smart_lab_booking_demo_db_v1'
@@ -1035,10 +1042,10 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
   onEvent?.({ type: 'status', message: '正在连接演示智能体（本地规则 + 浏览器存储模拟）...' })
   await sleepWithSignal(220, signal)
 
-  const emitTool = async (name, label, preview) => {
+  const emitTool = async (name, label, preview, sources) => {
     onEvent?.({ type: 'tool_start', name, label })
     await sleepWithSignal(360, signal)
-    onEvent?.({ type: 'tool_end', name, label, preview })
+    onEvent?.({ type: 'tool_end', name, label, preview, ...(sources?.length && { sources }) })
     await sleepWithSignal(160, signal)
   }
 
@@ -1070,13 +1077,26 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
     })
   }
 
-  // 整合 PR #1：优先识别规章制度问题，避免“实验室/周末/零食/取消规则”被误判成实验室列表或写草案
-  const asksAboutRules =
-    /零食|饮料|周末|规则|安全|防护|护目镜|手套|违规|损坏|故障|报修|通过后.*取消|能不能取消/.test(q)
+  const policy = demoPolicyAnswer(q)
   const asksAboutReservations = q.includes('我的预约') || (q.includes('查') && q.includes('预约'))
+  const draft = requestedDraft(q)
+  const mentionsCancellation =
+    q.includes('取消') && (q.includes('预约') || /[#＃编号]/.test(q)) && !q.includes('查')
+  const asksForAvailability =
+    /空闲|空档|有空|可用时段|可约|能约|(?:能否|能|可以|可否|可)\s*预约|预约.*(?:行吗|可以吗|可不可以)|还有空|余量|剩余|空余/.test(q)
 
   // 草案始终使用明确的预约编号或完整的预约参数；且流式期间保存前会重新读取最新 localStorage
-  if (!asksAboutRules && q.includes('取消') && (q.includes('预约') || /[#＃编号]/.test(q)) && !q.includes('查')) {
+  if (policy) {
+    await emitTool(
+      'search_lab_docs',
+      '查询演示规章',
+      policy.sources.length ? '已找到相关规章资料' : '未找到相关规章资料',
+      policy.sources
+    )
+    replyText = policy.text
+  } else if (mentionsCancellation && draft !== 'cancel') {
+    replyText = '本次没有发起取消，预约保持原状。'
+  } else if (mentionsCancellation) {
     await emitTool('list_my_reservations', '查询我的预约', '查询可取消的预约')
     const latestDb = loadDb()
     const latestUser = authenticate(latestDb, headers)
@@ -1102,17 +1122,16 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
       await offer('cancel_reservation', { reservation_id: r.id }, summary)
       replyText = '请核对取消对象 #' + r.id + '。只有点击确认执行后才会取消。'
     }
-  } else if (
-    !asksAboutRules &&
-    /空闲|空档|有空|可用时段|可约|能约|有没有空|能否预约|可以预约|还有空|余量|剩余|空余/.test(q)
-  ) {
+  } else if (asksForAvailability) {
     const { payload, error } = parseBookingIntent(db, q, formatDateOffset, true)
     if (error) replyText = error
     else {
       await emitTool('get_availability', '查询可用时段', '读取当前演示数据')
       replyText = describeOptions(availability(loadDb(), payload, nowIso()))
     }
-  } else if (!asksAboutRules && !asksAboutReservations && q.includes('预约')) {
+  } else if (!asksAboutReservations && q.includes('预约') && draft !== 'create') {
+    replyText = '本次没有发起预约。想查空档，可以问“明天物理实验室有哪些空闲时段？”'
+  } else if (!asksAboutReservations && q.includes('预约')) {
     await emitTool('list_open_labs', '查询开放实验室列表', `共读取到 ${db.labs.length} 间实验室`)
     const latestDb = loadDb()
     const latestUser = authenticate(latestDb, headers)
@@ -1148,7 +1167,6 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
   }
   // 场景 C：查当前开放实验室与设备
   else if (
-    !asksAboutRules &&
     !asksAboutReservations &&
     (q.includes('开放') || q.includes('实验室') || q.includes('设备') || q.includes('几点'))
   ) {
@@ -1167,7 +1185,7 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
       `目前全站共有 **${eqCount} 台** 正常可预约设备。你可以直接说 **「帮我预约明天 09:00-10:00 的物理实验室，备注做光学实验」** 来体验预约确认卡片！`
   }
   // 场景 D：查我的预约
-  else if (!asksAboutRules && asksAboutReservations) {
+  else if (asksAboutReservations) {
     const mine = db.reservations
       .filter((r) => r.user_id === currentUser.id)
       .sort((a, b) => b.id - a.id)
@@ -1187,20 +1205,6 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
         `### 你的预约记录（共 ${mine.length} 条）\n\n` +
         `| 编号 | 实验室 | 设备 | 时段 | 状态 |\n|---|---|---|---|---|\n${rows}`
     }
-  }
-  // 场景 E：规章制度 RAG 知识库问题
-  else if (asksAboutRules) {
-    await emitTool(
-      'search_lab_kb',
-      '检索规章制度知识库',
-      '命中《实验室安全规范》与《开放时间规定》'
-    )
-    replyText =
-      `根据实验室规章制度知识库检索结果：\n\n` +
-      `1. **饮食与零食规定**：**严禁**携带食物、饮料或零食进入**化学实验室**及精密光学实验室，实验全程须穿实验服并佩戴护目镜；\n` +
-      `2. **周末与开放时间**：周末化学实验室关闭，计算机实验室限 09:00–17:00，物理实验室正常开放（08:00–20:00）。如管理员缩短时段，以较短时段为准；\n` +
-      `3. **过期与取消**：处于「待审核」的预约支持自主取消；超过结束时间仍未审核的预约会自动释放。\n\n` +
-      `> 💡 当前为 GitHub Pages 纯前端交互预览模式，实际线上部署可接入 DeepSeek / 通义千问等任意 OpenAI 协议模型与本地 BGE 向量库。`
   }
   // 默认引导回复
   else {
