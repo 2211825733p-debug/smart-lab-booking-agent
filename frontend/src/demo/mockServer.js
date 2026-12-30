@@ -1036,8 +1036,8 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
     throw new Error('登录已失效，请重新登录')
   }
 
-  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || ''
-  const q = lastUserMsg.trim()
+  const userTurns = messages.filter((m) => m.role === 'user')
+  const q = (userTurns.at(-1)?.content || '').trim()
 
   onEvent?.({ type: 'status', message: '正在连接演示智能体（本地规则 + 浏览器存储模拟）...' })
   await sleepWithSignal(220, signal)
@@ -1082,8 +1082,8 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
   const draft = requestedDraft(q)
   const mentionsCancellation =
     q.includes('取消') && (q.includes('预约') || /[#＃编号]/.test(q)) && !q.includes('查')
-  const asksForAvailability =
-    /空闲|空档|有空|可用时段|可约|能约|(?:能否|能|可以|可否|可)\s*预约|预约.*(?:行吗|可以吗|可不可以)|还有空|余量|剩余|空余/.test(q)
+  const availabilityQuestion = /空闲|空档|有空|可用时段|可约|能约|(?:能否|能|可以|可否|可)\s*预约|预约.*(?:行吗|可以吗|可不可以)|还有空|余量|剩余|空余/
+  const asksForAvailability = availabilityQuestion.test(q)
 
   // 草案始终使用明确的预约编号或完整的预约参数；且流式期间保存前会重新读取最新 localStorage
   if (policy) {
@@ -1123,11 +1123,30 @@ export async function handleDemoChatStream(messages, { onEvent, signal, headers 
       replyText = '请核对取消对象 #' + r.id + '。只有点击确认执行后才会取消。'
     }
   } else if (asksForAvailability) {
-    const { payload, error } = parseBookingIntent(db, q, formatDateOffset, true)
+    // 仅限明确改时段的只读追问，不从助手回答或旧草案推断新的预约请求。
+    const timeOnly = /^(?:那|改成|改为|换成|换到|再查)[上午早中下晚凌晨零一二两三四五六七八九十\d:：点时分半到至~～—–-]+[，,]?(?:还是|先)?(?:只查|查一下|查)?(?:空档|有空|有空档|还有空|能约|能预约|可约)(?:吗|呢)?[?？。!！]?$/
+    let query = q
+    if (userTurns.length > 1 && timeOnly.test(q.replace(/\s/g, ''))) {
+      const previous = userTurns.at(-2).content || ''
+      const prior = parseBookingIntent(db, previous, formatDateOffset, true).payload
+      if (prior && availabilityQuestion.test(previous)) {
+        const lab = db.labs.find((l) => l.id === prior.lab_id)
+        const device = db.equipments.find((e) => e.id === prior.equipment_id)
+        if (lab && (!prior.equipment_id || device)) {
+          query = [prior.date, lab.name, device?.name, q].join(' ')
+        }
+      }
+    }
+    const { payload, error } = parseBookingIntent(db, query, formatDateOffset, true)
     if (error) replyText = error
     else {
       await emitTool('get_availability', '查询可用时段', '读取当前演示数据')
-      replyText = describeOptions(availability(loadDb(), payload, nowIso()))
+      const result = availability(loadDb(), payload, nowIso())
+      const scope = query !== q && !result.error
+        ? [result.date, result.lab_name, result.equipment_name, payload.start_time + '–' + payload.end_time]
+            .filter(Boolean).join(' ') + '，'
+        : ''
+      replyText = scope + describeOptions(result)
     }
   } else if (!asksAboutReservations && q.includes('预约') && draft !== 'create') {
     replyText = '本次没有发起预约。想查空档，可以问“明天物理实验室有哪些空闲时段？”'

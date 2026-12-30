@@ -70,7 +70,8 @@ test('demo bundle works offline under GitHub Pages base path with zero /api requ
   const input = page.getByPlaceholder(/输入你的问题/)
   for (const [prompt, expected] of [
     ['我不想取消预约 #1', '没有发起取消'],
-    ['明天 09:00-10:00 的物理实验室能预约吗？', '所选时段目前可约']
+    ['明天 09:00-10:00 的物理实验室能预约吗？', '所选时段目前可约'],
+    ['改成十一点到中午十二点，还是只查空档。', '物理实验室 11:00–12:00']
   ]) {
     await input.fill(prompt)
     await input.press('Enter')

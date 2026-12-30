@@ -300,6 +300,8 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
         required = followup.required_read(history)
         messages = _model_input(history)
         pending = followup.next_read(messages, required)
+        if isinstance(pending, AIMessage):
+            return messages, None, required, pending
         if pending:
             # 仍由模型提取参数，调用必须经原有 ToolNode、鉴权、限流和费用结算。
             selected = [tool for tool in tools if tool.name == pending]
@@ -321,6 +323,8 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
         async def async_agent_node(state: MessagesState):
             """异步大脑节点：支持逐 token 触发 on_chat_model_stream，并记录真实耗时与成功/失败状态。"""
             messages, client, required, pending = plan(state)
+            if isinstance(pending, AIMessage):
+                return {"messages": [pending]}
             ticket = await asyncio.to_thread(llm_limits.reserve, user_id, messages, schema_bytes)
             started = perf_counter()
             try:
@@ -342,6 +346,8 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
         def agent_node(state: MessagesState):
             """同步大脑节点：把当前累计的消息列表交给大模型决策，并记录真实耗时与结果。"""
             messages, client, required, pending = plan(state)
+            if isinstance(pending, AIMessage):
+                return {"messages": [pending]}
             ticket = llm_limits.reserve(user_id, messages, schema_bytes)
             started = perf_counter()
             try:
@@ -427,6 +433,11 @@ async def stream_agent(
                     if confirm_ticket:
                         yield {"type": "action_confirm", **confirm_ticket}
 
+            elif kind == "on_chain_end" and event.get("name") == "agent" and waiting_for:
+                output = (event.get("data") or {}).get("output")
+                for msg in (output.get("messages", []) if isinstance(output, dict) else []):
+                    if isinstance(msg, AIMessage) and msg.response_metadata.get("slot_clarification"):
+                        yield {"type": "token", "content": msg.content}
             elif kind == "on_chat_model_stream":
                 if waiting_for:
                     continue

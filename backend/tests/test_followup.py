@@ -153,15 +153,89 @@ def test_policy_requires_current_sources_and_no_cards(mode, monkeypatch):
 
 def test_old_time_range_and_history_are_not_evidence():
     msgs = history("改成十一点到中午十二点，还是只查空档。")
+    msgs[0] = HumanMessage(content="2027-01-02实验室1设备1的空档")
     msgs.insert(1, ToolMessage(content='{"ok":true,"windows":[]}', name="get_availability", tool_call_id="old"))
     assert followup.next_read(msgs, followup.SLOTS) == followup.SLOTS
-    for args in [{}, {"start_time": "10:00", "end_time": "11:00"}]:
+    for times in [{}, {"start_time": "10:00", "end_time": "11:00"}]:
+        args = dict(date="2027-01-02", lab_id=1, **times)
         old = AIMessage(content="", tool_calls=[dict(name=followup.SLOTS, id="t", args=args)])
         with pytest.raises(BusinessException):
             followup.check_call(msgs, old, followup.SLOTS)
     msgs.append(ToolMessage(content='{"ok":false}', name=followup.SLOTS, tool_call_id="new"))
     with pytest.raises(BusinessException):
         followup.next_read(msgs, followup.SLOTS)
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("实验室1有空档吗？", "哪一天"),
+    ("明天有什么空档？", "实验室名称"),
+])
+def test_clarify_without_billing_or_unverified_answer(question, expected, monkeypatch):
+    class NoCalls:
+        def bind_tools(self, tools):
+            return self
+
+    monkeypatch.setattr(agent_service, "create_chat_model", NoCalls)
+    monkeypatch.setattr(llm_limits, "reserve", lambda *a: pytest.fail("clarification must not bill"))
+    req = ChatRequest(messages=[dict(role="user", content="你好"),
+                                dict(role="assistant", content="明天实验室2可以预约"),
+                                dict(role="user", content=question)])
+    graph = agent_service.build_agent(1, token_version=1)
+    result = graph.invoke({"messages": agent_service._build_history(req)})
+    assert expected in result["messages"][-1].content
+
+    async def collect():
+        return [e async for e in agent_service.stream_agent(1, req, token_version=1)]
+
+    events = asyncio.run(collect())
+    assert [e["type"] for e in events] == ["status", "token", "done"]
+    assert expected in events[1]["content"]
+
+
+@pytest.mark.parametrize("target", [3, 1, None])
+def test_changed_lab_resolves_name_before_availability(target):
+    dates = calendar()
+    bound = []
+
+    class Model:
+        def bind_tools(self, tools, **kwargs):
+            if kwargs:
+                bound.append(kwargs["tool_choice"])
+            return self
+
+        def invoke(self, messages):
+            last = messages[-1]
+            if isinstance(last, ToolMessage) and last.name == "get_availability":
+                assert json.loads(last.content)["lab_name"] == "物理实验室"
+                return AIMessage(content="查询完成")
+            args = {"get_today": {}, "list_open_labs": {"keywords": "物理" if target else "不存在"},
+                    "get_availability": {"date": dates["tomorrow"], "lab_id": target}}
+            return AIMessage(content="", tool_calls=[dict(name=bound[-1], id=str(len(bound)), args=args[bound[-1]])])
+
+    with sandbox(dates) as factory:
+        before = snapshot(factory)
+        graph = agent_service.build_agent(1, Model(), token_version=1)
+        data = {"messages": history("物理实验室明天有空档吗？")}
+        if target == 1:
+            with pytest.raises(BusinessException, match="实验室编号"):
+                graph.invoke(data)
+        else:
+            last = graph.invoke(data)["messages"][-1]
+            assert ("查询完成" if target else "准确名称或编号") in last.content
+        assert bound == ["get_today", "list_open_labs"] + (["get_availability"] if target else [])
+        assert snapshot(factory) == before and not action_confirm_service._pending_actions
+
+
+def test_date_after_clarification_still_requires_fresh_availability():
+    msgs = history("实验室1有空档吗？")
+    msgs.extend([AIMessage(content="查哪一天？"), HumanMessage(content="明天")])
+    assert followup.required_read(msgs) == followup.SLOTS
+    assert followup.next_read(msgs, followup.SLOTS) == "get_today"
+    msgs.append(ToolMessage(name="get_today", tool_call_id="today", content='{"date":"2027-01-01"}'))
+    assert followup.next_read(msgs, followup.SLOTS) == followup.SLOTS
+    args = dict(date="2027-01-02", lab_id=1)
+    call = AIMessage(content="", tool_calls=[dict(name=followup.SLOTS, id="t", args=args)])
+    followup.check_call(msgs, call, followup.SLOTS)
 
 
 @pytest.mark.parametrize("wrong", [

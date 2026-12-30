@@ -41,7 +41,8 @@ function readDatabase() {
 
 async function chat(prompt, onEvent) {
   const controller = new AbortController()
-  await handleDemoChatStream([{ role: 'user', content: prompt }], {
+  const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }]
+  await handleDemoChatStream(messages, {
     headers: studentHeaders,
     signal: controller.signal,
     onEvent(event) {
@@ -52,6 +53,18 @@ async function chat(prompt, onEvent) {
     if (error.name !== 'AbortError' || !controller.signal.aborted) throw error
   })
 }
+
+test('time-only availability follow-ups keep the user-selected lab and never create drafts', async () => {
+  const events = []
+  await chat([
+    { role: 'user', content: '明天 09:00-10:00 的物理实验室能预约吗？' },
+    { role: 'assistant', content: '建议改去化学实验室。' },
+    { role: 'user', content: '改成十一点到中午十二点，还是只查空档。' }
+  ], e => events.push(e))
+  assert.match(events.filter(e => e.type === 'token').map(e => e.content).join(''), /物理实验室 11:00–12:00/)
+  assert.deepEqual(events.filter(e => e.type === 'tool_start').map(e => e.name), ['get_availability'])
+  assert.ok(!events.some(e => e.type === 'action_confirm'))
+})
 
 const createManualReservation = (date) =>
   request('post', '/api/reservation', {

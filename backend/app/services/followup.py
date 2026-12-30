@@ -1,8 +1,9 @@
 """多轮只读追问的查询规则。只从用户发言判断意图，历史回答不充当本轮证据。"""
 import json
 import re
+from datetime import date, timedelta
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.common.exceptions import BusinessException
 
@@ -65,10 +66,69 @@ def required_read(messages):
         return None
     if re.search(r"哪[些个间].{0,6}实验室|所有实验室", query):
         return None  # 尚未选定资源，须先列出实验室，不能强填编号
+    if _SLOT.search(turns[-2]) and _DATE.fullmatch(query.rstrip("。？！?!")):
+        return SLOTS
     if _SLOT.search(query) or (_TIME_RANGE.search(query) and (
             _READ_ONLY.search(query) or _SLOT.search(turns[-2]) or _READ_ONLY.search(turns[-2]))):
         return SLOTS
     return None
+
+
+_LAB_ID = re.compile(r"实验室[（(]?(?:编号|ID)?[:：#]?(\d+)", re.I)
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}|今天|明天|后天|(?:本|下|这)?(?:周|星期)[一二三四五六日天]|周末")
+
+
+def _clarify(text):
+    return AIMessage(content=text, response_metadata={"slot_clarification": True})
+
+
+def _slot_plan(messages, results):
+    """从近期用户发言取条件。缺项先追问，只有名称时先用开放列表解析编号。"""
+    turns = [re.sub(r"\s+", "", m.content) for m in messages if isinstance(m, HumanMessage)]
+    lab, day = None, None
+    for text in reversed(turns[-4:]):
+        if not day:
+            dates = _DATE.findall(text)
+            if len(dates) > 1:
+                return _clarify("请指定一个要查询的日期。")
+            day = dates[0] if dates else None
+        if not lab and "实验室" in text and not re.search(r"同一?个实验室|这[间个]实验室|该实验室", text):
+            lab = text
+        if lab and day:
+            break
+        if not _DATE.search(text) and not re.search(
+                r"实验室|预约|设备|时段|空档|改成|换成|有空|几点|只查|点到|:\d{2}", text):
+            break
+    if not day:
+        return _clarify("请告诉我要查哪一天，例如明天或具体年月日。")
+    if not lab:
+        return _clarify("请告诉我要查询的实验室名称或编号。")
+    expected = {}
+    if _RELATIVE.search(day):
+        if "get_today" not in results:
+            return "get_today"
+        today = _payload(results["get_today"]).get("date")
+        if not today:
+            raise BusinessException("未能核实当前日期，请稍后重试", 503)
+        if day in ("今天", "明天", "后天"):
+            offset = ("今天", "明天", "后天").index(day)
+            expected["date"] = (date.fromisoformat(today) + timedelta(days=offset)).isoformat()
+    else:
+        expected["date"] = day
+    ids = _LAB_ID.findall(lab)
+    if len(ids) == 1 and lab.count("实验室") == 1:
+        expected["lab_id"] = int(ids[0])
+    else:
+        if "list_open_labs" not in results:
+            return "list_open_labs"
+        data = _payload(results["list_open_labs"])
+        if not isinstance(data.get("labs"), list):
+            raise BusinessException("未能查询开放实验室，请稍后再试", 503)
+        matches = [row for row in data["labs"] if row.get("name") and row["name"] in lab]
+        if len(matches) != 1 or lab.count("实验室") != 1:
+            return _clarify("没有匹配到唯一的开放实验室，请提供实验室的准确名称或编号。")
+        expected["lab_id"] = matches[0]["id"]
+    return expected
 
 
 def next_read(messages, required):
@@ -78,12 +138,11 @@ def next_read(messages, required):
     start = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
     current = messages[start:]
     results = {m.name: m for m in current if isinstance(m, ToolMessage)}
-    if required == SLOTS and _RELATIVE.search(current[0].content):
-        if "get_today" not in results:
-            return "get_today"
-        if not _payload(results["get_today"]).get("date"):
-            raise BusinessException("未能核实当前日期，请稍后重试", 503)
     if required not in results:
+        if required == SLOTS:
+            plan = _slot_plan(messages, results)
+            if not isinstance(plan, dict):
+                return plan
         return required
     result = results[required]
     if required == DOCS:
@@ -130,12 +189,13 @@ def check_call(messages, response, pending):
     if pending == SLOTS:
         query = re.sub(r"\s+", "", next(m.content for m in reversed(messages) if isinstance(m, HumanMessage)))
         args = calls[0]["args"]
-        for field, pattern in (("date", r"\d{4}-\d{2}-\d{2}"),
-                               ("lab_id", r"实验室(?:编号)?#?(\d+)"),
-                               ("equipment_id", r"设备(?:编号)?#?(\d+)")):
-            values = re.findall(pattern, query)
-            if len(values) == 1 and str(args.get(field)) != values[0]:
-                raise BusinessException("查询条件与问题不符，请核对日期和资源编号", 422)
+        start = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+        expected = _slot_plan(messages, {m.name: m for m in messages[start:] if isinstance(m, ToolMessage)})
+        if not isinstance(expected, dict) or any(args.get(k) != v for k, v in expected.items()):
+            raise BusinessException("查询条件与问题不符，请核对日期和实验室编号", 422)
+        devices = re.findall(r"设备(?:编号)?#?(\d+)", query)
+        if len(devices) == 1 and str(args.get("equipment_id")) != devices[0]:
+            raise BusinessException("请核对设备编号后再查", 422)
         if _TIME_RANGE.search(query):
             times = [args.get("start_time"), args.get("end_time")]
             clocks = list(_CLOCK.finditer(query))

@@ -470,6 +470,8 @@ async def run_mock_suite(dates: dict, factory, snapshot_fn) -> list[dict]:
         async def m11():
             def script(step, msgs):
                 if step == 0:
+                    return _ai(calls=[{"id": "labs", "name": "list_open_labs", "args": {"keywords": "物理"}}])
+                if step == 1:
                     return _ai(calls=[{"id": "1", "name": "get_availability", "args": {"lab_id": 3, "date": dates["mon"], "start_time": "14:00", "end_time": "16:00"}}])
                 return _ai(f"已改为查询 {dates['mon']} 14:00-16:00，当前空闲可约。")
 
@@ -479,8 +481,9 @@ async def run_mock_suite(dates: dict, factory, snapshot_fn) -> list[dict]:
                 HumanMessage(content=f"刚才的时间不行，改成 {dates['mon']} 下午两点到四点查空档"),
             ]
             calls, ans = await _run_graph_case(factory, script, hist)
-            avail = json.loads(calls[0][2])
-            tool_ok = avail.get("available") is True and avail.get("date") == dates["mon"]
+            avail = json.loads(calls[-1][2])
+            tool_ok = ([call[0] for call in calls] == ["list_open_labs", "get_availability"]
+                       and avail.get("available") is True and avail.get("date") == dates["mon"])
             return {
                 "tools": [c[0] for c in calls],
                 "calls": calls,
