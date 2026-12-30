@@ -34,7 +34,7 @@ from app.common.exceptions import BusinessException
 from app.config import settings
 from app.models.user import User
 from app.schemas.ai import ChatRequest, ChatResponse
-from app.services import agent_tools, llm_limits
+from app.services import agent_tools, followup, llm_limits
 from app.services.booking_prompt import SYSTEM_PROMPT
 
 logger = logging.getLogger("uvicorn.error")
@@ -295,14 +295,40 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
 
     graph = StateGraph(MessagesState)
 
+    def plan(state):
+        history = state["messages"]
+        required = followup.required_read(history)
+        messages = _model_input(history)
+        pending = followup.next_read(messages, required)
+        if isinstance(pending, AIMessage):
+            return messages, None, required, pending
+        if pending:
+            # 仍由模型提取参数，调用必须经原有 ToolNode、鉴权、限流和费用结算。
+            selected = [tool for tool in tools if tool.name == pending]
+            client = model.bind_tools(selected, tool_choice=pending)
+        else:
+            client = model_with_tools
+        return messages, client, required, pending
+
+    def checked(messages, response, required, pending):
+        followup.check_call(messages, response, pending)
+        if pending == followup.DOCS:
+            response = followup.contextualize_docs(messages, response)
+        if required and any(c["name"] in WRITE_PROPOSAL_TOOLS for c in response.tool_calls):
+            raise BusinessException("本轮仅查询，未生成预约或取消确认单", 409)
+        _check_proposals(messages, response)
+        return {"messages": [response]}
+
     if use_async:
         async def async_agent_node(state: MessagesState):
             """异步大脑节点：支持逐 token 触发 on_chat_model_stream，并记录真实耗时与成功/失败状态。"""
-            messages = _model_input(state["messages"])
+            messages, client, required, pending = plan(state)
+            if isinstance(pending, AIMessage):
+                return {"messages": [pending]}
             ticket = await asyncio.to_thread(llm_limits.reserve, user_id, messages, schema_bytes)
             started = perf_counter()
             try:
-                response = await model_with_tools.ainvoke(messages)
+                response = await client.ainvoke(messages)
             except Exception:
                 await asyncio.to_thread(
                     llm_limits.record_call_outcome,
@@ -313,18 +339,19 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
             latency_ms = int((perf_counter() - started) * 1000)
             await asyncio.to_thread(llm_limits.settle, ticket, response.usage_metadata)
             await asyncio.to_thread(llm_limits.record_call_outcome, ok=True, latency_ms=latency_ms)
-            _check_proposals(messages, response)
-            return {"messages": [response]}
+            return checked(messages, response, required, pending)
 
         graph.add_node("agent", async_agent_node)
     else:
         def agent_node(state: MessagesState):
             """同步大脑节点：把当前累计的消息列表交给大模型决策，并记录真实耗时与结果。"""
-            messages = _model_input(state["messages"])
+            messages, client, required, pending = plan(state)
+            if isinstance(pending, AIMessage):
+                return {"messages": [pending]}
             ticket = llm_limits.reserve(user_id, messages, schema_bytes)
             started = perf_counter()
             try:
-                response = model_with_tools.invoke(messages)
+                response = client.invoke(messages)
             except Exception:
                 llm_limits.record_call_outcome(
                     ok=False, latency_ms=int((perf_counter() - started) * 1000)
@@ -333,8 +360,7 @@ def build_agent(user_id: int, llm: Any | None = None, *, token_version: int, use
             latency_ms = int((perf_counter() - started) * 1000)
             llm_limits.settle(ticket, response.usage_metadata)
             llm_limits.record_call_outcome(ok=True, latency_ms=latency_ms)
-            _check_proposals(messages, response)
-            return {"messages": [response]}
+            return checked(messages, response, required, pending)
 
         graph.add_node("agent", agent_node)
 
@@ -359,6 +385,7 @@ async def stream_agent(
     """
     try:
         history = _build_history(data)
+        waiting_for = followup.required_read(history)
         agent = build_agent(user_id, token_version=token_version, use_async=True)
         inputs = {"messages": [SystemMessage(content=SYSTEM_PROMPT), *history]}
 
@@ -384,6 +411,9 @@ async def stream_agent(
             elif kind == "on_tool_end":
                 name = event.get("name") or ""
                 output = (event.get("data") or {}).get("output")
+                if name == waiting_for:
+                    # 下一轮模型调用前，plan 还会校验返回值及检索来源。
+                    waiting_for = None
                 step = {
                     "type": "tool_end",
                     "name": name,
@@ -403,7 +433,14 @@ async def stream_agent(
                     if confirm_ticket:
                         yield {"type": "action_confirm", **confirm_ticket}
 
+            elif kind == "on_chain_end" and event.get("name") == "agent" and waiting_for:
+                output = (event.get("data") or {}).get("output")
+                for msg in (output.get("messages", []) if isinstance(output, dict) else []):
+                    if isinstance(msg, AIMessage) and msg.response_metadata.get("slot_clarification"):
+                        yield {"type": "token", "content": msg.content}
             elif kind == "on_chat_model_stream":
+                if waiting_for:
+                    continue
                 meta = event.get("metadata") or {}
                 if meta.get("langgraph_node") not in (None, "agent"):
                     continue
