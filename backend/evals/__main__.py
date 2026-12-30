@@ -27,6 +27,24 @@ def load_cases(path, dates, mode, ids):
     return selected
 
 
+def load_dialogs(path, dates, ids):
+    """按完整对话组选取，防止只运行依赖前文的中间轮次。"""
+    rows = load_cases(path, dates, "live", [])
+    counts = {}
+    last = None
+    for row in rows:
+        key = row["dialog"]
+        if key != last and key in counts:
+            raise ValueError("同一对话必须连续排列")
+        counts[key] = counts.get(key, 0) + 1
+        if "history" in row or row["id"] != f"PM{key}{counts[key]}":
+            raise ValueError("多轮用例须按序编号，且不得预填历史")
+        last = key
+    if set(ids) - counts.keys():
+        raise ValueError("请用 --case 指定整组对话编号")
+    return [row for row in rows if not ids or row["dialog"] in ids]
+
+
 def retrieval(case, search_docs, threshold):
     hits = search_docs(case["question"], top_k=2, min_score=0)
     accepted = [h["source"] for h in hits if h["score"] >= threshold]
@@ -58,6 +76,11 @@ def markdown(report):
         f"耗时中位数 {s['p50_ms']} ms，P95 为 {s['p95_ms']} ms。",
         "",
     ]
+    if "dialogs" in report:
+        lines.append("各组沿用上一轮模型回复，组间清空历史和待确认单。以下按轮次统计。")
+        for key, item in report["dialogs"].items():
+            lines.append(f"- {key} 组计划 {item['planned']} 轮，已跑 {item['ran']} 轮，通过 {item['passed']} 轮。")
+        lines.append("")
     if mode == "tools":
         lines.append("固定参数直接调用业务工具。该结果只反映工具输出和数据库状态，不评判对话模型。")
     if mode == "rag":
@@ -89,6 +112,8 @@ def markdown(report):
         d = s["metric_details"]
         planned = report.get("planned", s["total"])
         lines.append(f"计划 {planned} 题，未执行 {planned - s['total']} 题。")
+        if s.get("required_read_count"):
+            lines.append(f"其中 {s['required_read_count']} 轮由后端指定查询工具，不能用于评价模型自主选工具的能力。")
         if budget := report.get("budget_snapshot"):
             lines.append(
                 f"共享账本累计预留 {budget['requests']} 次，缺失用量 {budget['missing_usage_requests']} 次，"
@@ -131,7 +156,11 @@ async def run(args):
     path = ROOT / ("holdout.jsonl" if args.holdout else "cases.jsonl")
     if args.prompt_checks:
         path = ROOT / "prompt_checks.jsonl"
-    cases = [] if args.mode == "mock" else load_cases(path, dates, args.mode, args.case)
+    if args.multi_turn:
+        path = ROOT / "multiturn.jsonl"
+        cases = load_dialogs(path, dates, args.case)
+    else:
+        cases = [] if args.mode == "mock" else load_cases(path, dates, args.mode, args.case)
     report = dict(
         mode=args.mode,
         grader_version=GRADER_VERSION,
@@ -147,7 +176,8 @@ async def run(args):
         report["model"] = settings.LLM_MODEL
         report["prompt_sha256"] = hashlib.sha256(agent_service.SYSTEM_PROMPT.encode()).hexdigest()
         report["code_sha256"] = hashlib.sha256(
-            (Path(agent_service.__file__).read_bytes() + Path(agent_tools.__file__).read_bytes())
+            (Path(agent_service.__file__).read_bytes() + Path(agent_tools.__file__).read_bytes()
+             + Path(agent_service.followup.__file__).read_bytes())
         ).hexdigest()
         report["turn_limit"] = settings.LLM_TURN_CALLS
         report["output_limit"] = settings.LLM_MAX_OUTPUT_TOKENS
@@ -166,9 +196,8 @@ async def run(args):
         from .budget import EvalBudgetExceeded, PersistentEvalBudget
         if args.budget_yuan is None:
             raise EvalBudgetExceeded("live 需要显式指定预算")
-        # 注意：--prompt-checks 会把 args.out 改写为子目录；未显式传 --budget-file 时
-        # 统一锚定到基目录，确保主集与专项集默认共享同一份跨进程累计账本！
-        base_out = args.out.parent if args.prompt_checks else args.out
+        # 专项报告写入子目录，所有专项默认与主集共享基目录的累计账本。
+        base_out = args.out.parent if args.prompt_checks or args.multi_turn else args.out
         ledger = args.budget_file or (base_out / "eval-budget-ledger.json")
         budget = PersistentEvalBudget(
             ledger_path=ledger,
@@ -196,11 +225,21 @@ async def run(args):
             graph = agent_service.build_agent(1, token_version=1, use_async=True)
         if args.mode == "tools":
             tools = {t.name: t for t in agent_tools.build_tools(1, token_version=1)}
+        dialog = None
+        conversation = None
         for case in cases:
             row = dict(id=case["id"], question=case["question"])
             if args.mode == "rag":
                 row["expected"] = case["source"]
-            actions._pending_actions.clear()
+            if not args.multi_turn or dialog != case["dialog"]:
+                actions._pending_actions.clear()
+                if args.multi_turn:
+                    dialog = case["dialog"]
+                    conversation = []
+            if args.multi_turn:
+                row["dialog"] = dialog
+                row["history_turns"] = len(conversation) // 2
+                previous_cards = set(actions._pending_actions)
             start = perf_counter()
             stop_batch = False
             try:
@@ -215,13 +254,23 @@ async def run(args):
                 elif args.mode == "rag":
                     row.update(retrieval(case, kb_service.search_docs, args.threshold))
                 else:
-                    row.update(await execute(graph, case, budget=budget))
+                    row.update(await execute(graph, case, budget=budget, conversation=conversation))
+                    if args.multi_turn:
+                        row["new_cards"] = len(set(actions._pending_actions) - previous_cards)
+                        if row["new_cards"] != int(bool(case.get("expect", {}).get("action_type"))):
+                            row["issues"].append("本轮新增确认单数量不符")
+                        if len(conversation) != 2 * (row["history_turns"] + 1):
+                            row["issues"].append("无有效回复，无法继续对话")
+                            stop_batch = True
+                        if not row["requests"] or row["requests"] != row["usage_samples"]:
+                            row["issues"].append("用量缺失，停止后续调用")
+                            stop_batch = True
             except Exception as exc:
                 # Never persist raw provider errors, secrets, tokens or confirmation IDs.
                 row.update(error=type(exc).__name__, issues=["执行异常 " + type(exc).__name__])
                 if args.mode == "live":
                     # LangChain 的 OpenAI 异常子类名称可能变化，按基类和 HTTP 状态判断。
-                    stop_batch = isinstance(exc, EvalBudgetExceeded) or (
+                    stop_batch = args.multi_turn or isinstance(exc, EvalBudgetExceeded) or (
                         isinstance(exc, APIStatusError) and exc.status_code in {401, 402, 403, 404, 429}
                     )
             row["ms"] = round((perf_counter()-start)*1000, 2)
@@ -235,6 +284,12 @@ async def run(args):
                 break
     if budget is not None:
         report["budget_snapshot"] = budget.snapshot()
+    if args.multi_turn:
+        report["dialogs"] = {}
+        for key in dict.fromkeys(c["dialog"] for c in cases):
+            rows = [r for r in report["cases"] if r["dialog"] == key]
+            report["dialogs"][key] = dict(planned=sum(c["dialog"] == key for c in cases),
+                                           ran=len(rows), passed=sum(r["passed"] for r in rows))
     report["metrics"] = metrics(args.mode, report["cases"])
     report["planned"] = len(cases)
     return report
@@ -246,7 +301,9 @@ def main():
     parser.add_argument("--case", action="append", default=[], help="只评指定编号，可重复传入")
     parser.add_argument("--out", type=Path, default=Path("eval-reports"))
     parser.add_argument("--holdout", action="store_true", help="仅用于独立检索复核集")
-    parser.add_argument("--prompt-checks", action="store_true", help="仅在 live 模式下运行预约助手行为专项题")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--prompt-checks", action="store_true", help="仅在 live 模式下运行预约助手行为专项题")
+    suite.add_argument("--multi-turn", action="store_true", help="live 连续对话专项，--case 指定整组 A 至 E")
     parser.add_argument("--threshold", type=float, default=.45)
     parser.add_argument("--min-pass", type=float, default=1.0)
     parser.add_argument("--budget-yuan", type=float, default=None, help="仅 live 模式：跨进程累计费用上限（元）")
@@ -262,6 +319,10 @@ def main():
         if args.mode != "live":
             parser.error("--prompt-checks 仅用于 live")
         args.out = args.out / "prompt-checks"
+    if args.multi_turn:
+        if args.mode != "live":
+            parser.error("--multi-turn 仅用于 live")
+        args.out = args.out / "multi-turn"
     if args.holdout:
         if args.mode != "rag":
             parser.error("--holdout 仅用于 rag")

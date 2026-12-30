@@ -444,14 +444,16 @@ def metrics(mode, rows):
         usage_samples = sum(r.get("usage_samples", 0) for r in rows)
         input_tokens = sum(r.get("input_tokens", 0) for r in rows)
         output_tokens = sum(r.get("output_tokens", 0) for r in rows)
-        routing_bd = metric_breakdown(rows, "routing_ok", note="模型自主工具选择与参数检查")
+        forced = sum(bool(row.get("required_read")) for row in rows)
+        routing_bd = metric_breakdown(rows, "routing_ok", note="工具选择与参数检查，含后端指定的查询")
         answer_bd = metric_breakdown(rows, "answer_ok", note="回答规则检查（非人工语义评审）")
         source_hit_bd = metric_breakdown(rows, "source_file_hit", note="检索工具返回是否包含目标来源文件")
         source_named_bd = metric_breakdown(rows, "source_named", note="仅诊断：回答文本是否出现文件名")
         from app.config import settings
 
         summary.update(
-            evaluation_basis="autonomous_model_choice",
+            evaluation_basis="agent_with_required_reads" if forced else "autonomous_model_choice",
+            required_read_count=forced,
             requests=requests,
             usage_samples=usage_samples,
             missing_usage_samples=max(0, requests - usage_samples),

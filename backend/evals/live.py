@@ -8,7 +8,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from app.config import settings
 from app.schemas.ai import ChatRequest
-from app.services import agent_service as agent, agent_tools
+from app.services import agent_service as agent, agent_tools, followup
 from .budget import EvalBudgetExceeded, PersistentEvalBudget, estimate_worst_case_micro
 from .score import grade_live
 
@@ -82,8 +82,11 @@ class FirstToken(AsyncCallbackHandler):
             self.elapsed = round((perf_counter() - self.start) * 1000, 2)
 
 
-async def execute(graph, case, *, budget: PersistentEvalBudget | None = None):
-    history = case.get("history", []) + [case["question"]]
+async def execute(graph, case, *, budget: PersistentEvalBudget | None = None,
+                  conversation: list[str] | None = None):
+    # 仅在内存中保留本组真实对话，不把工具输出、确认凭据或模型原文写入报告。
+    previous = conversation if conversation is not None else case.get("history", [])
+    history = previous + [case["question"]]
     data = ChatRequest(messages=[dict(role="assistant" if i % 2 else "user", content=t)
                                  for i, t in enumerate(history)])
     inputs = [SystemMessage(content=agent.SYSTEM_PROMPT), *agent._build_history(data)]
@@ -112,6 +115,12 @@ async def execute(graph, case, *, budget: PersistentEvalBudget | None = None):
     calls = [(call["name"], call["args"], outputs.get(call["id"], ""))
              for m in messages if isinstance(m, AIMessage) for call in m.tool_calls]
     answer = agent._extract_text(messages[-1].content) if messages and isinstance(messages[-1], AIMessage) else ""
+    if conversation is not None and answer.strip():
+        conversation.extend([case["question"], answer])
+    grade = grade_live(case, calls, answer)
+    required = followup.required_read(inputs)
+    if required:
+        grade.update(evaluation_basis="backend_required_read", required_read=required)
     return dict(first_token_ms=timer.elapsed, requests=timer.requests, usage_samples=timer.usage_samples,
                 input_tokens=timer.input_tokens, output_tokens=timer.output_tokens,
-                **grade_live(case, calls, answer))
+                **grade)
